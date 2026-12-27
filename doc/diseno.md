@@ -3,7 +3,7 @@
 Intio es una librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT. Arma el XML, lo firma con el
 certificado de cada empresa, lo envía, sigue su resultado y se recupera sola cuando SUNAT no está disponible.
 
-Estado: facturas, boletas, notas, bajas y motor implementados; siguen las guías. Módulo: `github.com/keltam-labs/intio`, con la
+Estado: facturas, boletas, notas, bajas, guías y motor implementados. Módulo: `github.com/keltam-labs/intio`, con la
 [Licencia de uso de Intio](../LICENSE).
 
 ## 1. Alcance
@@ -100,7 +100,7 @@ queued ─► expired
 - **Boletas:** el mismo camino, si `getStatusCdr` las admite (por confirmar); si no, reenvío del mismo ZIP.
 - **Beta:** el WSDL de `billService` no ofrece `getStatusCdr`, así que se reenvía el mismo ZIP. Es seguro: beta acepta dos veces
   el mismo número.
-- **Guías:** solo se consulta por ticket. Sin ticket, se reenvía el mismo ZIP; si SUNAT responde que ya existe, pasa a `review`
+- **Guías:** solo se consulta por ticket. Sin ticket, se reenvía el mismo ZIP; si SUNAT lo rechaza o responde que ya existe, pasa a `review`
   y nunca a `rejected`, porque la primera pudo ser válida.
 
 ## 6. SUNAT no disponible
@@ -145,6 +145,14 @@ Antes de vencer se avisa con `deadline.at_risk`.
 - El correlativo diario de RA y RC lo lleva Intio, desde un inicio configurable (`FirstVoid`): otro sistema pudo usar los primeros.
 - Las guías no tienen baja en la API usada como referencia: se hace en SOL y se registra a mano.
 
+### Guías de remisión
+
+- Van por una API REST con dos direcciones: una da un token con el usuario SOL y las credenciales de la API (`ClientID` y `ClientSecret`),
+  y la otra recibe el ZIP y da un ticket. El token se guarda en memoria y se renueva solo.
+- Sus credenciales se pausan aparte (`PauseKey`): si fallan, las facturas siguen saliendo, y al revés.
+- El QR no se conoce al firmar: SUNAT lo da en la constancia y queda en `Record.QR`.
+- Quedan fuera los motivos 08 y 09 (importación y exportación) y el transbordo programado.
+
 ## 8. Ambientes
 
 | | `Simulated` | `Beta` | `Production` |
@@ -188,7 +196,7 @@ bitácora; el vencimiento del certificado lo devuelve `Check`.
 | 1. Núcleo | `cpe` y `sunat` para facturas, boletas y notas; firma; CDR; simulador | Los XML pasan los XSD y otra implementación verifica la firma; beta acepta un caso de cada tipo |
 | 2. Motor | Estados, `Run`, plazos, cortacircuitos, eventos, `postgres` | Cada falla de §8 termina en el estado de §5, con dos réplicas y matando el proceso en cada paso |
 | 3. Bajas | RA, RC y `Void` | Probado en beta, si los admite |
-| 4. Guías | 09 y 31 | Simulador y un piloto controlado |
+| 4. Guías | 09 y 31 | Simulador, XSD y un piloto controlado (falta el piloto) |
 | 5. Publicación | Licencia, guía, ejemplo, `v0.1.0` | Un proyecto nuevo emite contra el simulador siguiendo solo la guía |
 
 El piloto de facturación puede empezar al terminar la fase 3.

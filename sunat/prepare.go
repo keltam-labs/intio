@@ -22,7 +22,9 @@ type Signed struct {
 	XML    []byte
 	ZIP    []byte
 	Digest string // resumen de la firma, para la representación impresa
-	QR     string // contenido del código QR
+	// QR es el contenido del código QR. El de una guía lo da SUNAT al aceptarla,
+	// en CDR.QR.
+	QR string
 }
 
 // Name es el nombre del archivo, sin extensión: «20000000001-01-F001-1».
@@ -71,6 +73,13 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 			names = ublNamespaces(shape.root)
 		}
 		issued, customer = d.IssueDate, d.Customer
+	case *cpe.Waybill:
+		if d == nil {
+			return Signed{}, errors.New("el documento es nil")
+		}
+		if _, err = d.Calculate(); err == nil {
+			root, names = waybillXML(d, company.Issuer), ublNamespaces(waybillForm.root)
+		}
 	case *cpe.Void:
 		if d == nil {
 			return Signed{}, errors.New("el documento es nil")
@@ -94,7 +103,7 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 	if signed.ZIP, err = compress(signed.Name()+".xml", signed.XML); err != nil {
 		return Signed{}, err
 	}
-	if signed.ID.IsVoid() {
+	if signed.ID.IsVoid() || signed.ID.Type.IsWaybill() {
 		return signed, nil
 	}
 	signed.QR = strings.Join([]string{

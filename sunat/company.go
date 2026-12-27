@@ -34,6 +34,10 @@ type Company struct {
 	// SOLUser es el usuario secundario, sin el RUC delante.
 	SOLUser     string
 	SOLPassword Secret
+	// ClientID y ClientSecret son las credenciales de la API de guías, que cada
+	// empresa genera en el portal SOL. Solo hacen falta para emitir guías.
+	ClientID     string
+	ClientSecret Secret
 }
 
 // LoadPKCS12 abre un certificado .p12 o .pfx.

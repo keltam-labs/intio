@@ -140,7 +140,8 @@ func (s *Store) Claim(_ context.Context, q intio.Query) ([]intio.Record, error) 
 	defer s.mu.Unlock()
 	var ready []*storedRecord
 	for _, r := range s.records {
-		if r.Environment != q.Environment || !slices.Contains(q.States, r.State) || r.until.After(q.Now) || q.NotWarned && r.AtRisk {
+		if r.Environment != q.Environment || !slices.Contains(q.States, r.State) || r.until.After(q.Now) || q.NotWarned && r.AtRisk ||
+			len(q.Types) > 0 && !slices.Contains(q.Types, r.Number.Type) {
 			continue
 		}
 		var ok bool
@@ -150,7 +151,7 @@ func (s *Store) Claim(_ context.Context, q intio.Query) ([]intio.Record, error) 
 		case !q.DeadlineBefore.IsZero():
 			ok = !r.Deadline.IsZero() && !r.Deadline.After(q.DeadlineBefore)
 		default:
-			ok = !r.NextAttempt.After(q.Now) && !s.pauses[pauseKey{r.Environment, r.CompanyID}].After(q.Now)
+			ok = !r.NextAttempt.After(q.Now) && !s.pauses[pauseKey{r.Environment, intio.PauseKey(r.CompanyID, r.Number.Type)}].After(q.Now)
 		}
 		if ok {
 			ready = append(ready, r)
@@ -197,10 +198,10 @@ func (s *Store) Save(_ context.Context, record intio.Record, release bool, event
 	return nil
 }
 
-func (s *Store) Pause(_ context.Context, environment sunat.Environment, companyID string, until time.Time) error {
+func (s *Store) Pause(_ context.Context, environment sunat.Environment, key string, until time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pauses[pauseKey{environment, companyID}] = until
+	s.pauses[pauseKey{environment, key}] = until
 	return nil
 }
 

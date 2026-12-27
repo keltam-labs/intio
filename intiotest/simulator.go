@@ -38,7 +38,7 @@ const (
 	BadCredentials Kind = "bad_credentials" // usuario o clave incorrectos
 	Duplicate      Kind = "duplicate"       // número ya registrado por otro sistema
 	UnreadableCDR  Kind = "unreadable_cdr"  // registra y devuelve un CDR dañado
-	Processing     Kind = "processing"      // la baja tarda: su ticket responde dos veces que sigue en proceso
+	Processing     Kind = "processing"      // la baja o la guía tarda: su ticket responde dos veces que sigue en proceso
 	Slow           Kind = "slow"            // responde bien después de Delay
 )
 
@@ -74,18 +74,22 @@ type Record struct {
 }
 
 // Simulator es la SUNAT simulada, como http.Handler. Atiende el envío y la
-// consulta de CDR en cualquier ruta, y en /_sim/ su propio control.
+// consulta de CDR en cualquier ruta, la API de guías en las suyas y en /_sim/ su
+// propio control.
 type Simulator struct {
 	mu      sync.Mutex
 	faults  []Fault
 	records map[string]Record
 	tickets map[string]*ticket
 	journal *os.File // nil: todo queda en memoria
+	// denyToken rechaza el próximo pedido de token de la API de guías.
+	denyToken bool
 }
 
 type ticket struct {
 	cdr     []byte
 	pending int
+	code    int // error sin constancia, solo en una guía
 }
 
 // NewSimulator arma un simulador vacío.
@@ -162,18 +166,18 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.control(w, r)
 		return
 	}
+	if strings.Contains(r.URL.Path, tokenPath) || strings.Contains(r.URL.Path, waybillsPath) {
+		s.rest(w, r)
+		return
+	}
 	var call request
 	if err := xml.NewDecoder(io.LimitReader(r.Body, 20<<20)).Decode(&call); err != nil || call.Send == nil && call.Status == nil && call.Summary == nil && call.Ticket == nil {
 		http.Error(w, "el simulador atiende sendBill, sendSummary, getStatus y getStatusCdr", http.StatusBadRequest)
 		return
 	}
 	fault := s.pop()
-	if fault.Delay > 0 {
-		select {
-		case <-time.After(time.Duration(fault.Delay)):
-		case <-r.Context().Done():
-			return
-		}
+	if !wait(r, fault) {
+		return
 	}
 	switch {
 	case fault.Kind == Down:
@@ -190,6 +194,19 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.status(w, call)
 	default:
 		s.send(w, call, fault)
+	}
+}
+
+// wait cumple la demora de la falla; es falso si el cliente se fue antes.
+func wait(r *http.Request, fault Fault) bool {
+	if fault.Delay <= 0 {
+		return true
+	}
+	select {
+	case <-time.After(time.Duration(fault.Delay)):
+		return true
+	case <-r.Context().Done():
+		return false
 	}
 }
 
@@ -288,7 +305,7 @@ func (s *Simulator) control(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(s.Records())
 	case "POST /_sim/reset":
 		s.mu.Lock()
-		s.faults, s.records, s.tickets = nil, map[string]Record{}, map[string]*ticket{}
+		s.faults, s.records, s.tickets, s.denyToken = nil, map[string]Record{}, map[string]*ticket{}, false
 		err := s.truncate(0)
 		s.mu.Unlock()
 		if err != nil {
@@ -339,16 +356,18 @@ func open(name, username, encoded string, pattern *regexp.Regexp) (id string, co
 		ID      string `xml:"ID"`
 		RUC     string `xml:"AccountingSupplierParty>Party>PartyIdentification>ID"`
 		VoidRUC string `xml:"AccountingSupplierParty>CustomerAssignedAccountID"`
+		Sender  string `xml:"DespatchSupplierParty>Party>PartyIdentification>ID"`
 	}
 	if err := xml.Unmarshal(content, &document); err != nil {
 		return "", nil, errors.New("el XML no se puede leer")
 	}
-	root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote", "RA": "VoidedDocuments", "RC": "SummaryDocuments"}[parts[2]]
+	root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote", "RA": "VoidedDocuments", "RC": "SummaryDocuments",
+		"09": "DespatchAdvice", "31": "DespatchAdvice"}[parts[2]]
 	id = parts[3]
 	if voidPattern.MatchString(name) {
 		id = parts[2] + "-" + id
 	}
-	if document.XMLName.Local != root || document.ID != id || document.RUC+document.VoidRUC != parts[1] {
+	if document.XMLName.Local != root || document.ID != id || document.RUC+document.VoidRUC+document.Sender != parts[1] {
 		return "", nil, errors.New("el XML no corresponde al nombre del archivo")
 	}
 	return id, content, nil
@@ -358,6 +377,11 @@ func buildCDR(id, name string, code int, description, note string) ([]byte, erro
 	if note != "" {
 		note = "<cbc:Note>" + note + "</cbc:Note>"
 	}
+	qr := ""
+	if waybillPattern.MatchString(name) && code == 0 {
+		qr = "<cac:DocumentReference><cbc:ID>" + id + "</cbc:ID><cbc:DocumentDescription>https://simulado.invalid/" + name +
+			"</cbc:DocumentDescription></cac:DocumentReference>"
+	}
 	content := `<?xml version="1.0" encoding="UTF-8"?>` +
 		`<ar:ApplicationResponse xmlns:ar="urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2" ` +
 		`xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" ` +
@@ -366,7 +390,7 @@ func buildCDR(id, name string, code int, description, note string) ([]byte, erro
 		`<cac:DocumentResponse><cac:Response><cbc:ReferenceID>` + id + `</cbc:ReferenceID>` +
 		fmt.Sprintf(`<cbc:ResponseCode>%d</cbc:ResponseCode>`, code) +
 		`<cbc:Description>SIMULADO, sin validez tributaria: el comprobante ` + id + ` ` + description + `</cbc:Description>` +
-		`</cac:Response></cac:DocumentResponse></ar:ApplicationResponse>`
+		`</cac:Response>` + qr + `</cac:DocumentResponse></ar:ApplicationResponse>`
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
 	entry, err := w.Create("R-" + name + ".xml")

@@ -6,7 +6,8 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// Document es un comprobante que Intio sabe emitir: *Invoice o *Note.
+// Document es un comprobante que Intio sabe emitir: *Invoice, *Note o
+// *Waybill.
 type Document interface {
 	// ID identifica el comprobante dentro de la empresa.
 	ID() ID

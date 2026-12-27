@@ -81,10 +81,10 @@ type Config struct {
 // pueden compartir un Store.
 type Engine struct {
 	Config
-	environment   sunat.Environment
-	bill, consult breaker
-	wake          chan struct{}
-	clock         func() time.Time
+	environment            sunat.Environment
+	bill, consult, waybill breaker
+	wake                   chan struct{}
+	clock                  func() time.Time
 
 	paceMu    sync.Mutex
 	nextCall  time.Time
@@ -139,6 +139,14 @@ func (e *Engine) Submit(ctx context.Context, companyID, key string, document cpe
 	if err != nil {
 		return Record{}, err
 	}
+	if signed.ID.Type.IsWaybill() {
+		switch {
+		case !e.Client.CanSendWaybills():
+			return Record{}, fmt.Errorf("intio: %w", sunat.ErrNoWaybills)
+		case company.ClientID == "" || company.ClientSecret == "":
+			return Record{}, ErrNoWaybillCredentials
+		}
+	}
 	record := e.newRecord(companyID, key, signed, deadlineOf(document))
 	record.Fingerprint = fingerprint(document)
 	if e.pastDeadline(record) {
@@ -173,7 +181,7 @@ func (e *Engine) newRecord(companyID, key string, signed sunat.Signed, deadline 
 // facturas y sus notas, o un resumen diario para boletas y las suyas. Devuelve
 // la baja, que tiene su propio estado; el comprobante queda Voided cuando SUNAT
 // la acepta. No llama a SUNAT, y repetirla con la misma clave devuelve la misma
-// baja.
+// baja. Una guía no se da de baja por aquí: SUNAT solo lo permite en su portal.
 func (e *Engine) Void(ctx context.Context, companyID, key, recordID, reason string) (Record, error) {
 	if companyID == "" || key == "" || utf8.RuneCountInString(key) > maxKeyLength {
 		return Record{}, fmt.Errorf("intio: companyID y key son obligatorios, y key admite hasta %d caracteres", maxKeyLength)
@@ -192,7 +200,7 @@ func (e *Engine) Void(ctx context.Context, companyID, key, recordID, reason stri
 	if err != nil {
 		return Record{}, err
 	}
-	if original.State != Accepted || original.Voided || original.Voids != "" {
+	if original.State != Accepted || original.Voided || original.Voids != "" || original.Number.Type.IsWaybill() {
 		return Record{}, ErrNotVoidable
 	}
 	company, err := e.Companies.Company(ctx, companyID)
@@ -312,8 +320,10 @@ func (e *Engine) Resolve(ctx context.Context, companyID, recordID string, decisi
 
 // Resume reanuda una empresa pausada, después de corregir sus credenciales.
 func (e *Engine) Resume(ctx context.Context, companyID string) error {
-	if err := e.Store.Pause(ctx, e.environment, companyID, time.Time{}); err != nil {
-		return err
+	for _, kind := range []cpe.Type{cpe.Factura, cpe.SenderWaybill} {
+		if err := e.Store.Pause(ctx, e.environment, PauseKey(companyID, kind), time.Time{}); err != nil {
+			return err
+		}
 	}
 	e.notify()
 	return nil
@@ -341,11 +351,27 @@ func (e *Engine) Check(ctx context.Context, companyID string) (expires time.Time
 	return expires, err
 }
 
+// CheckWaybills comprueba que la empresa pueda enviar guías: pide un permiso a
+// SUNAT con su usuario SOL y las credenciales de la API. No emite nada.
+func (e *Engine) CheckWaybills(ctx context.Context, companyID string) error {
+	company, err := e.Companies.Company(ctx, companyID)
+	if err != nil {
+		return fmt.Errorf("intio: leer la empresa: %w", err)
+	}
+	if err := e.pace(ctx); err != nil {
+		return err
+	}
+	return e.Client.CheckWaybills(ctx, company)
+}
+
 // Health es la salud de los servicios de SUNAT, vista desde este proceso.
 func (e *Engine) Health() []Health {
 	health := []Health{e.bill.health("bill")}
 	if e.Client.CanConsult() {
 		health = append(health, e.consult.health("consult"))
+	}
+	if e.Client.CanSendWaybills() {
+		health = append(health, e.waybill.health("waybill"))
 	}
 	return health
 }
@@ -415,25 +441,40 @@ func (e *Engine) work(ctx context.Context) (int, error) {
 	return swept + len(records), err
 }
 
+var (
+	billTypes    = []cpe.Type{cpe.Factura, cpe.Boleta, cpe.CreditNote, cpe.DebitNote, cpe.VoidedDocuments, cpe.DailySummary}
+	waybillTypes = []cpe.Type{cpe.SenderWaybill, cpe.CarrierWaybill}
+)
+
 // claim toma primero lo incierto: ya salió y su respuesta es lo más urgente.
 func (e *Engine) claim(ctx context.Context) ([]Record, error) {
 	type group struct {
 		breaker *breaker
+		types   []cpe.Type
 		states  []State
 	}
-	groups := []group{{&e.consult, []State{Sending, Uncertain}}, {&e.bill, []State{Queued, Waiting}}}
+	all := []State{Sending, Uncertain, Queued, Waiting}
+	groups := []group{{&e.consult, billTypes, []State{Sending, Uncertain}}, {&e.bill, billTypes, []State{Queued, Waiting}}}
 	if !e.Client.CanConsult() {
-		groups = []group{{&e.bill, []State{Sending, Uncertain, Queued, Waiting}}}
+		groups = []group{{&e.bill, billTypes, all}}
+	}
+	if e.Client.CanSendWaybills() {
+		groups = append(groups, group{&e.waybill, waybillTypes, all})
 	}
 	var records []Record
 	now := e.clock()
 	for _, group := range groups {
-		limit, probe := group.breaker.allow(now, e.Workers-len(records))
+		free := e.Workers - len(records)
+		if group.breaker == &e.waybill {
+			// Una cola larga de facturas no deja a las guías sin turno.
+			free = max(free, 1)
+		}
+		limit, probe := group.breaker.allow(now, free)
 		if limit == 0 {
 			continue
 		}
 		claimed, err := e.Store.Claim(ctx, Query{
-			Environment: e.environment, States: group.states, Now: now, Lease: e.lease(), Limit: limit, OldestFirst: probe,
+			Environment: e.environment, States: group.states, Types: group.types, Now: now, Lease: e.lease(), Limit: limit, OldestFirst: probe,
 		})
 		records = append(records, claimed...)
 		if err != nil {
@@ -522,8 +563,9 @@ func (e *Engine) process(ctx context.Context, record Record) {
 		e.poll(ctx, record, company)
 		return
 	}
-	// SUNAT solo entrega constancias de comprobantes: una baja dudosa se reenvía.
-	if record.State == Uncertain && record.Voids == "" && e.Client.CanConsult() {
+	// SUNAT solo entrega constancias de comprobantes: una baja o una guía dudosa
+	// se reenvía.
+	if record.State == Uncertain && !record.ticketed() && e.Client.CanConsult() {
 		e.ask(ctx, record, company)
 		return
 	}
@@ -555,14 +597,17 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 	var cdr sunat.CDR
 	var err error
 	signed := sunat.Signed{ID: record.Number, RUC: record.RUC, XML: record.XML, ZIP: record.ZIP}
-	if record.Voids != "" {
+	switch {
+	case record.Number.Type.IsWaybill():
+		record.Ticket, err = e.Client.SendWaybill(context.WithoutCancel(ctx), company, signed)
+	case record.Voids != "":
 		record.Ticket, err = e.Client.SendSummary(context.WithoutCancel(ctx), company, signed)
-	} else {
+	default:
 		cdr, err = e.Client.SendBill(context.WithoutCancel(ctx), company, signed)
 	}
-	e.measure(ctx, &e.bill, "bill", err)
-	if err == nil && record.Voids != "" {
-		record.State, record.Code, record.Message = Waiting, 0, "SUNAT procesa la baja"
+	e.measureSend(ctx, record, err)
+	if err == nil && record.ticketed() {
+		record.State, record.Code, record.Message = Waiting, 0, "SUNAT la está procesando"
 		record.NextAttempt = e.clock().Add(firstPoll)
 		e.save(ctx, record, true)
 		return
@@ -588,9 +633,9 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 		record.Duplicates++
 		switch {
 		case !record.Ambiguous:
-			e.review(ctx, record, "SUNAT ya tenía ese número antes del primer envío: lo emitió otro sistema")
-		case record.Voids != "" || !e.Client.CanConsult():
-			e.review(ctx, record, "SUNAT ya tiene ese número y no se puede pedir su constancia")
+			e.review(ctx, record, takenElsewhere)
+		case record.ticketed() || !e.Client.CanConsult():
+			e.review(ctx, record, takenUnknown)
 		default:
 			record.State = Uncertain
 			e.retryLater(ctx, record)
@@ -609,26 +654,55 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 	}
 }
 
-// poll pide el resultado de una baja con su ticket.
+const (
+	takenElsewhere = "SUNAT ya tenía ese número antes del primer envío: lo emitió otro sistema"
+	takenUnknown   = "SUNAT ya tiene ese número y no se puede pedir su constancia"
+)
+
+// ticketed dice si SUNAT responde el envío con un ticket: las bajas y las guías.
+func (r Record) ticketed() bool { return r.Voids != "" || r.Number.Type.IsWaybill() }
+
+func (e *Engine) measureSend(ctx context.Context, record Record, err error) {
+	if record.Number.Type.IsWaybill() {
+		e.measure(ctx, &e.waybill, "waybill", err)
+		return
+	}
+	e.measure(ctx, &e.bill, "bill", err)
+}
+
+// poll pide el resultado de una baja o de una guía con su ticket.
 func (e *Engine) poll(ctx context.Context, record Record, company sunat.Company) {
 	if err := e.pace(ctx); err != nil {
 		e.save(ctx, record, true)
 		return
 	}
 	record.Attempts++
-	cdr, err := e.Client.GetStatus(context.WithoutCancel(ctx), company, record.Ticket, record.Number)
-	e.measure(ctx, &e.bill, "bill", err)
+	status := e.Client.GetStatus
+	if record.Number.Type.IsWaybill() {
+		status = e.Client.WaybillStatus
+	}
+	cdr, err := status(context.WithoutCancel(ctx), company, record.Ticket, record.Number)
+	e.measureSend(ctx, record, err)
 	if cdr != nil {
 		e.close(ctx, record, *cdr)
 		return
 	}
 	if err != nil {
 		record.Code, record.Message = describe(err)
-		if sunat.ClassOf(err) == sunat.Credentials {
+		switch class := sunat.ClassOf(err); {
+		case class == sunat.Credentials:
 			e.pause(ctx, record)
 			return
-		}
-		if record.Code > 0 && record.Attempts >= maxCodedFailures && !unavailable(err) {
+		case class == sunat.Refused && record.Number.Type.IsWaybill():
+			e.reject(ctx, record)
+			return
+		case class == sunat.Duplicate && record.Ambiguous:
+			e.review(ctx, record, takenUnknown)
+			return
+		case class == sunat.Duplicate:
+			e.review(ctx, record, takenElsewhere)
+			return
+		case record.Code > 0 && record.Attempts >= maxCodedFailures && !unavailable(err):
 			e.review(ctx, record, fmt.Sprintf("SUNAT responde siempre lo mismo: %s", record.Message))
 			return
 		}
@@ -640,10 +714,10 @@ func (e *Engine) poll(ctx context.Context, record Record, company sunat.Company)
 	e.retryLater(ctx, record)
 }
 
-// reject cierra un rechazo. El de una baja que se envió más de una vez puede ser
+// reject cierra un rechazo. El de una baja o guía que se envió más de una vez puede ser
 // porque la primera sí valió: eso lo decide una persona.
 func (e *Engine) reject(ctx context.Context, record Record) {
-	if record.Voids != "" && record.Ambiguous {
+	if record.ticketed() && record.Ambiguous {
 		e.review(ctx, record, "SUNAT rechazó el reenvío, pero el primer envío pudo valer: "+record.Message)
 		return
 	}
@@ -707,13 +781,16 @@ func (e *Engine) close(ctx context.Context, record Record, cdr sunat.CDR) {
 		e.reject(ctx, record)
 		return
 	}
+	if cdr.QR != "" {
+		record.QR = cdr.QR
+	}
 	record.State = Accepted
 	e.save(ctx, record, true, e.event(record, DocumentAccepted)...)
 }
 
 func (e *Engine) pause(ctx context.Context, record Record) {
 	until := e.clock().Add(pauseTime)
-	if err := e.Store.Pause(context.WithoutCancel(ctx), e.environment, record.CompanyID, until); err != nil {
+	if err := e.Store.Pause(context.WithoutCancel(ctx), e.environment, PauseKey(record.CompanyID, record.Number.Type), until); err != nil {
 		e.Logger.ErrorContext(ctx, "intio: no se pudo pausar la empresa", "company_id", record.CompanyID, "error", err)
 	}
 	record.NextAttempt = e.clock()

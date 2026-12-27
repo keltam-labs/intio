@@ -18,6 +18,9 @@ type CDR struct {
 	Code         int
 	Description  string
 	Observations []string
+	// QR es la dirección que SUNAT da en la constancia de una guía para su
+	// código QR.
+	QR string
 	// Raw es el archivo tal como llegó. Es la prueba ante SUNAT: guárdalo.
 	Raw []byte
 }
@@ -49,6 +52,7 @@ func ReadCDR(raw []byte) (CDR, error) {
 			Reference   string `xml:"Response>ReferenceID"`
 			Code        string `xml:"Response>ResponseCode"`
 			Description string `xml:"Response>Description"`
+			QR          string `xml:"DocumentReference>DocumentDescription"`
 		} `xml:"DocumentResponse"`
 	}
 	decoder := xml.NewDecoder(bytes.NewReader(content))
@@ -67,6 +71,9 @@ func ReadCDR(raw []byte) (CDR, error) {
 	cdr.Code = code
 	cdr.Reference = strings.TrimSpace(response.Reference)
 	cdr.Description = strings.TrimSpace(response.Description)
+	if qr := strings.TrimSpace(response.QR); strings.HasPrefix(qr, "https://") {
+		cdr.QR = qr
+	}
 	for _, note := range parsed.Notes {
 		if note = strings.TrimSpace(note); note != "" {
 			cdr.Observations = append(cdr.Observations, note)
