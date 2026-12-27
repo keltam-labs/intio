@@ -1,3 +1,5 @@
+<h1 align="center"><img src="site/src/assets/intio-hero.png" alt="Intio" width="200"></h1>
+
 # Intio
 
 Librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT: arma el XML UBL 2.1, lo firma con el
@@ -9,6 +11,8 @@ envíos cortados, plazos y bajas. Las guías de remisión están en el [diseño]
 ```sh
 go get github.com/keltam-labs/intio
 ```
+
+**Documentación:** <https://docs.keltam.com/intio/>
 
 Empieza por la [guía](doc/guia.md): emite una factura contra una SUNAT simulada en un minuto y sigue hasta producción.
 

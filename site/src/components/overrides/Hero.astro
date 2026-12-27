@@ -1,0 +1,35 @@
+---
+import { Image } from 'astro:assets';
+import { LinkButton } from '@astrojs/starlight/components';
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title, tagline, image, actions = [] } = data.hero || {};
+const file = image && 'file' in image ? image.file : image && 'dark' in image ? image.dark : undefined;
+const alt = image?.alt ?? '';
+---
+
+<div class="in-hero">
+	<div class="in-hero-copy">
+		<p class="in-label">Intio · Facturación electrónica en Go</p>
+		<h1 id="_top" data-page-title set:html={title} />
+		{tagline && <p class="in-hero-tagline" set:html={tagline} />}
+		{
+			actions.length > 0 && (
+				<div class="in-hero-actions">
+					{actions.map(({ attrs: { class: className, ...attrs } = {}, icon, link: href, text, variant }) => (
+						<LinkButton {href} {variant} icon={icon?.name} class:list={[className]} {...attrs}>
+							{text}
+						</LinkButton>
+					))}
+				</div>
+			)
+		}
+	</div>
+	{
+		file && (
+			<div class="in-hero-art">
+				<Image src={file} alt={alt} width={360} height={420} loading="eager" fetchpriority="high" />
+			</div>
+		)
+	}
+</div>

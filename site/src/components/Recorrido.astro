@@ -1,0 +1,133 @@
+---
+const cases = [
+	{
+		title: 'Ninguna',
+		steps: ['queued', 'sending', 'accepted'],
+		detail: 'SUNAT entrega una constancia de aceptación. Guarda el CDR y revisa las observaciones.',
+		event: 'document.accepted',
+	},
+	{
+		title: 'SUNAT caída',
+		steps: ['queued', 'sending', 'uncertain', 'queued', 'sending', 'accepted'],
+		detail: 'El simulador responde HTTP 503. Al volver el servicio, la consulta no devuelve un CDR. Dentro del plazo, el motor reenvía el mismo ZIP y recibe la aceptación.',
+		event: 'document.uncertain → document.accepted',
+	},
+	{
+		title: 'Corte después de enviar',
+		steps: ['queued', 'sending', 'uncertain', 'accepted'],
+		detail: 'SUNAT registra la factura y se corta la conexión. El motor recupera el CDR en la consulta. No hace falta un segundo envío.',
+		event: 'document.uncertain → document.accepted',
+	},
+	{
+		title: 'Rechazo',
+		steps: ['queued', 'sending', 'rejected'],
+		detail: 'La constancia indica un rechazo. Lee el código y el mensaje, corrige la factura y emite otra con un número y una clave nuevos.',
+		event: 'document.rejected',
+	},
+	{
+		title: 'Credenciales',
+		steps: ['queued', 'sending', 'queued', 'sending', 'accepted'],
+		detail: 'SUNAT rechaza las credenciales. Solo se pausa esta empresa. En este caso corriges la clave SOL y llamas a Resume antes del siguiente envío.',
+		event: 'company.paused → document.accepted',
+	},
+];
+const labels = new Map([
+	['queued', 'En cola'], ['sending', 'Envío a SUNAT'], ['uncertain', 'Sin confirmar'],
+	['accepted', 'Aceptado'], ['rejected', 'Rechazado'],
+]);
+---
+
+<div class="in-route not-content">
+	<fieldset class="in-controls">
+		<legend>¿Qué falla al enviar F001-1?</legend>
+		{cases.map(({ title }, i) => (
+			<label><input type="radio" name="falla" value={i} checked={i === 0} />{title}</label>
+		))}
+	</fieldset>
+	<div aria-live="polite" aria-atomic="true">
+		{cases.map(({ title, steps, detail, event }, i) => (
+			<section data-case={i}>
+				<h3>{i === 0 ? 'Sin fallas' : title}</h3>
+				<ol>
+					<li>Emitir <code>Submit</code></li>
+					{steps.map((state) => <li>{labels.get(state)} <code>{state}</code></li>)}
+				</ol>
+				<p>{detail}</p>
+				<p class="in-events">Eventos <code>{event}</code></p>
+			</section>
+		))}
+	</div>
+</div>
+
+<style>
+	.in-route {
+		margin-block: 1.5rem;
+		background: var(--in-surface);
+		border: 1px solid var(--in-border);
+		border-radius: 1rem;
+		padding: clamp(1rem, 3vw, 2rem);
+	}
+	fieldset { border: 0; padding: 0; margin: 0; min-width: 0; display: none; }
+	legend { font-weight: 650; margin-bottom: .6rem; }
+	label {
+		display: inline-flex;
+		align-items: center;
+		gap: .5rem;
+		font-size: .9rem;
+		border-radius: 2rem;
+		padding: .5rem .8rem;
+		cursor: pointer;
+		margin: 0 .35rem .5rem 0;
+		border: 1px solid var(--sl-color-gray-4);
+	}
+	input { margin: 0; accent-color: var(--sl-color-accent); }
+	label:focus-within { outline: 2px solid var(--in-sea); outline-offset: 2px; }
+	label:has(:checked) { color: var(--in-gold); border-color: currentColor; background: var(--sl-color-accent-low); }
+	section { margin-top: 1rem; }
+	h3 { font-size: 1rem; margin: 0; color: var(--sl-color-white); }
+	/* Sin :has, se leen todos los recorridos uno tras otro. */
+	@supports selector(:has(*)) {
+		fieldset { display: block; }
+		section { display: none; }
+		.in-route:has([value="0"]:checked) [data-case="0"],
+		.in-route:has([value="1"]:checked) [data-case="1"],
+		.in-route:has([value="2"]:checked) [data-case="2"],
+		.in-route:has([value="3"]:checked) [data-case="3"],
+		.in-route:has([value="4"]:checked) [data-case="4"] { display: block; }
+	}
+	ol { display: flex; flex-wrap: wrap; list-style: none; counter-reset: step; gap: .6rem; padding: 0; margin: 1rem 0; }
+	li {
+		flex: 1 0 7.5rem;
+		padding: .75rem;
+		background: var(--in-surface-2);
+		font-size: .88rem;
+		border: 0 solid var(--in-gold);
+		border-top-width: 3px;
+		border-radius: .25rem .25rem .6rem .6rem;
+	}
+	li::before {
+		counter-increment: step;
+		content: counter(step, decimal-leading-zero);
+		display: block;
+		color: var(--sl-color-gray-3);
+		font: 500 .75rem/1.8 var(--sl-font-mono);
+	}
+	li:last-child { border-color: var(--in-sea); }
+	@media (max-width: 36rem) {
+		ol { flex-direction: column; }
+		li { flex: auto; display: flex; align-items: center; gap: .6rem; border-width: 0 0 0 3px; border-style: solid; }
+		li code { margin-left: auto; }
+	}
+	li code { display: block; color: var(--sl-color-white); }
+	code { font: 600 .84rem/1.8 var(--sl-font-mono); overflow-wrap: anywhere; }
+	p { margin: .6rem 0 0; }
+	.in-events { font-size: .9rem; color: var(--in-sea); }
+	@media (prefers-reduced-motion: no-preference) {
+		li { animation: appear .24s ease-out both; }
+		@keyframes appear { from { opacity: 0; transform: translateY(.25rem); } }
+	}
+	@media print {
+		fieldset { display: none; }
+		section { display: block; break-inside: avoid; }
+	}
+</style>

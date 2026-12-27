@@ -1,0 +1,3 @@
+firmada: F001-1 queued
+aviso: document.accepted F001-1
+SUNAT respondió: accepted SIMULADO, sin validez tributaria: el comprobante F001-1 ha sido aceptado

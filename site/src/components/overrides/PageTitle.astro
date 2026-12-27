@@ -1,0 +1,46 @@
+---
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+
+const { entry } = Astro.locals.starlightRoute;
+const sections = new Map([['conceptos', 'Conceptos'], ['guias', 'Guía'], ['referencia', 'Referencia']]);
+const eyebrow = sections.get(entry.id.split('/')[1]);
+const description = entry.data.description;
+const markdownURL = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/${entry.id}.md`;
+---
+
+{eyebrow && <p class="in-eyebrow">{eyebrow}</p>}
+<Default />
+{description && <p class="in-lead">{description}</p>}
+{entry.id.startsWith("docs/") && !entry.data.draft && <a class="in-markdown-link" href={markdownURL}>Ver como Markdown</a>}
+
+<style>
+	.in-markdown-link {
+		display: inline-block;
+		margin-top: 0.6rem;
+		font-size: var(--sl-text-sm);
+		color: var(--sl-color-gray-2);
+	}
+	.in-eyebrow {
+		margin: 1rem 0 -0.5rem;
+		font-size: var(--sl-text-xs);
+		font-weight: 700;
+		letter-spacing: 0.1em;
+		text-transform: uppercase;
+		background: var(--in-gradient);
+		-webkit-background-clip: text;
+		background-clip: text;
+		color: transparent;
+		width: fit-content;
+	}
+	.in-lead {
+		margin: 0.75rem 0 0;
+		font-size: var(--sl-text-lg);
+		line-height: 1.6;
+		color: var(--sl-color-gray-2);
+		max-width: 42rem;
+	}
+	:global(h1#_top) {
+		font-weight: 750;
+		letter-spacing: -0.03em;
+	}
+</style>
