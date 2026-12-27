@@ -1,0 +1,41 @@
+---
+title: Inicio rápido
+description: Firma tu primera factura y recibe una constancia del simulador local. La prueba no tiene validez tributaria.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import source from '../../../../../examples/primera-factura/main.go?raw';
+import output from '../../../salida.txt?raw';
+
+## Prepara el proyecto
+
+Usa Go 1.26 o superior. Necesitas conexión para descargar las dependencias. La prueba usa un puerto local, un certificado temporal y una cola en memoria.
+
+```sh
+mkdir prueba && cd prueba
+go mod init example.com/prueba
+go get github.com/keltam-labs/intio@latest
+```
+
+## Crea main.go
+
+Copia este archivo completo. El cliente apunta al simulador que arranca el propio programa.
+
+<Code code={source.trimEnd()} lang="go" title="main.go" showLineNumbers />
+
+## Ejecuta y compara
+
+```sh
+go mod tidy
+go run .
+```
+
+<Code code={output.trimEnd()} lang="text" title="Salida" />
+
+1. `Submit` firma F001-1 y la deja en `queued`. El cliente compra diez unidades a S/ 15 cada una, con IGV incluido.
+2. `Run` envía el ZIP. Cuando llega `document.accepted`, el ejemplo cancela el contexto para terminar.
+3. `Get` usa otro contexto para leer el estado y el mensaje guardados.
+
+Si ya tienes el repositorio, ejecuta `go run ./examples/primera-factura` desde la raíz.
+
+En una aplicación, mantén `Run` activo y guarda los registros en [PostgreSQL](/intio/docs/guias/postgres/). Para probar un corte, consulta las [fallas del simulador](/intio/docs/guias/ambientes/).

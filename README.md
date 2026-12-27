@@ -1,3 +1,5 @@
+<h1 align="center"><img src="site/src/assets/intio-hero.png" alt="Intio" width="200"></h1>
+
 # Intio
 
 Librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT: arma el XML UBL 2.1, lo firma con el
@@ -9,6 +11,8 @@ envíos cortados, plazos y bajas. Las guías de remisión están en el [diseño]
 ```sh
 go get github.com/keltam-labs/intio
 ```
+
+**Documentación:** <https://docs.keltam.com/intio/>
 
 Empieza por la [guía](doc/guia.md): emite una factura contra una SUNAT simulada en un minuto y sigue hasta producción.
 
@@ -113,6 +117,9 @@ simulada que falla a pedido:
 go run ./cmd/intio-sim -addr 127.0.0.1:8090
 curl -d '{"kind":"drop_after"}' http://127.0.0.1:8090/_sim/faults   # el próximo envío se registra y se corta
 ```
+
+Olvida todo al terminar; con `-data sim.jsonl` recuerda lo registrado. La imagen `ghcr.io/keltam-labs/intio-sim` lo trae listo para un
+ambiente de pruebas: escucha en el puerto 8090 y no debe quedar expuesto a internet, porque su control no pide clave.
 
 En pruebas de Go, `intiotest.NewServer()` levanta el mismo simulador.
 

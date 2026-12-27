@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -79,6 +80,7 @@ type Simulator struct {
 	faults  []Fault
 	records map[string]Record
 	tickets map[string]*ticket
+	journal *os.File // nil: todo queda en memoria
 }
 
 type ticket struct {
@@ -221,7 +223,7 @@ func (s *Simulator) send(w http.ResponseWriter, call request, fault Fault) {
 	s.mu.Lock()
 	previous, exists := s.records[name]
 	if !exists {
-		s.records[name] = Record{Name: name, Accepted: code == 0, XML: content, cdr: cdr}
+		s.put(Record{Name: name, Accepted: code == 0, XML: content, cdr: cdr})
 	}
 	s.mu.Unlock()
 
@@ -259,11 +261,14 @@ func (s *Simulator) status(w http.ResponseWriter, call request) {
 
 // control permite manejar el simulador desde fuera:
 //
+//	GET  /_sim/health    responde 200
 //	POST /_sim/faults    encola una falla, como {"kind":"drop_after"}
 //	GET  /_sim/records   lista los comprobantes registrados
 //	POST /_sim/reset     borra los comprobantes y las fallas
 func (s *Simulator) control(w http.ResponseWriter, r *http.Request) {
 	switch r.Method + " " + r.URL.Path {
+	case "GET /_sim/health":
+		_, _ = io.WriteString(w, "ok\n")
 	case "POST /_sim/faults":
 		var fault Fault
 		decoder := json.NewDecoder(io.LimitReader(r.Body, 1<<16))
@@ -284,7 +289,12 @@ func (s *Simulator) control(w http.ResponseWriter, r *http.Request) {
 	case "POST /_sim/reset":
 		s.mu.Lock()
 		s.faults, s.records, s.tickets = nil, map[string]Record{}, map[string]*ticket{}
+		err := s.truncate(0)
 		s.mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.NotFound(w, r)

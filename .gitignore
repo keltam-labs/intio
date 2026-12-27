@@ -6,3 +6,7 @@ coverage.*
 *.p12
 *.pfx
 *.pem
+
+/site/node_modules/
+/site/dist/
+/site/.astro/

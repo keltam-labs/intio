@@ -1,0 +1,120 @@
+# La guía interactiva (site/), publicada en GitHub Pages:
+# https://docs.keltam.com/intio/
+#
+name: Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# En un pull request, un push nuevo cancela la verificación anterior.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  example:
+    name: Comprobar la salida de la primera factura
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go run ./examples/primera-factura | diff -u site/src/salida.txt -
+
+  build:
+    name: Construir el sitio
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: npm ci
+        run: npm ci
+      # Falla con un enlace interno roto (starlight-links-validator).
+      - name: npm run build
+        run: npm run build
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          name: intio-docs
+          path: site/dist
+          if-no-files-found: error
+
+  deploy:
+    name: Desplegar
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [example, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Un despliegue a la vez; uno en curso no se cancela, para no dejar el
+    # sitio a medias.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: intio-docs
+          path: site/dist
+      - name: Comprobar que la guía no tiene marcadores pendientes
+        shell: bash
+        run: |
+          test -s site/dist/index.html
+          if LC_ALL=C grep -rEl '\{\{[A-Z][A-Z0-9_]*\}\}' site/dist; then
+            echo "::error::La guía contiene marcadores sin resolver. Sustitúyelos antes de publicar."
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "::error::No se pudo comprobar si la guía contiene marcadores sin resolver."
+              exit "$status"
+            fi
+          fi
+      - name: Publicar intio con Git
+        shell: bash
+        env:
+          DOCS_DEPLOY_KEY: ${{ secrets.DOCS_DEPLOY_KEY }}
+        run: |
+          deploy_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$deploy_dir"' EXIT
+          key="$deploy_dir/deploy_key"
+          (umask 077; printf '%s\n' "$DOCS_DEPLOY_KEY" > "$key")
+          unset DOCS_DEPLOY_KEY
+          export GIT_SSH_COMMAND="ssh -i \"$key\" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=\"$deploy_dir/known_hosts\""
+
+          public_repo="$deploy_dir/public"
+          git clone --depth 1 --branch main git@github.com:keltam-labs/docs.git "$public_repo"
+          git -C "$public_repo" config user.name 'github-actions[bot]'
+          git -C "$public_repo" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          rm -rf -- "$public_repo/intio"
+          mkdir "$public_repo/intio"
+          cp -a site/dist/. "$public_repo/intio/"
+
+          git -C "$public_repo" add -f -A -- intio/
+          if git -C "$public_repo" diff --cached --quiet --exit-code; then
+            exit 0
+          fi
+          git -C "$public_repo" commit -m "Deploy intio documentation"
+          # Otros sitios publican en el mismo repositorio.
+          for _ in 1 2 3; do
+            if git -C "$public_repo" push origin HEAD:main; then
+              exit 0
+            fi
+            git -C "$public_repo" pull --rebase origin main
+          done
+          exit 1

@@ -76,13 +76,13 @@ func (s *Simulator) summary(w http.ResponseWriter, call request, fault Fault) {
 		return
 	}
 	if code != alreadyPresented {
-		s.records[name] = Record{Name: name, Accepted: code == 0, XML: content, cdr: cdr}
+		s.put(Record{Name: name, Accepted: code == 0, XML: content, cdr: cdr})
 	}
 	if code == 0 {
 		for _, voided := range names {
 			record := s.records[voided]
 			record.Voided = true
-			s.records[voided] = record
+			s.put(record)
 		}
 	}
 	number := fmt.Sprintf("SIM-%d", len(s.tickets)+1)
@@ -91,6 +91,7 @@ func (s *Simulator) summary(w http.ResponseWriter, call request, fault Fault) {
 		pending = 2
 	}
 	s.tickets[number] = &ticket{cdr: cdr, pending: pending}
+	s.write(entry{Ticket: number, CDR: cdr})
 	s.mu.Unlock()
 
 	if fault.Kind == DropAfter {
