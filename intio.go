@@ -22,6 +22,7 @@ type State string
 const (
 	Queued    State = "queued"    // firmado, por enviar
 	Sending   State = "sending"   // un proceso lo está enviando
+	Waiting   State = "waiting"   // SUNAT recibió la baja y dio un ticket
 	Uncertain State = "uncertain" // no se sabe si SUNAT lo registró
 	Accepted  State = "accepted"  // SUNAT lo aceptó, con observaciones o sin ellas
 	Rejected  State = "rejected"  // SUNAT lo rechazó; el número no se reutiliza
@@ -34,7 +35,7 @@ func (s State) Final() bool {
 	return s == Accepted || s == Rejected || s == Expired || s == Review
 }
 
-// Record es un comprobante guardado.
+// Record es un comprobante guardado, o la baja de uno.
 type Record struct {
 	ID          string
 	Environment sunat.Environment
@@ -56,6 +57,12 @@ type Record struct {
 	Message      string
 	Observations []string
 	CDR          []byte
+
+	// Voided indica que SUNAT aceptó la baja de este comprobante.
+	Voided bool
+	// Voids es el ID del comprobante que esta baja anula; vacío si no es una
+	// baja. Reason es su motivo, y Ticket, el que dio SUNAT.
+	Voids, Reason, Ticket string
 
 	// Deadline es el primer instante en que ya no se puede enviar; cero si no
 	// tiene plazo conocido.
@@ -83,7 +90,15 @@ const (
 	DocumentUncertain EventType = "document.uncertain"
 	DocumentExpired   EventType = "document.expired"
 	DocumentReview    EventType = "document.review"
-	DeadlineAtRisk    EventType = "deadline.at_risk"
+
+	// Los de una baja. Event.Voids es el comprobante que anula.
+	VoidAccepted  EventType = "void.accepted"
+	VoidRejected  EventType = "void.rejected"
+	VoidUncertain EventType = "void.uncertain"
+	VoidExpired   EventType = "void.expired"
+	VoidReview    EventType = "void.review"
+
+	DeadlineAtRisk EventType = "deadline.at_risk"
 	// CompanyPaused: SUNAT rechazó las credenciales de la empresa. El motor
 	// vuelve a probar cada hora, o al llamar a Engine.Resume.
 	CompanyPaused EventType = "company.paused"
@@ -97,6 +112,7 @@ type Event struct {
 	Environment sunat.Environment
 	CompanyID   string
 	RecordID    string
+	Voids       string // como en Record
 	Number      cpe.ID
 	Code        int
 	Message     string
@@ -125,6 +141,10 @@ var (
 	ErrNumberTaken = errors.New("intio: ese número ya se emitió con otra clave")
 	// ErrPastDeadline: la fecha de emisión ya no admite el envío.
 	ErrPastDeadline = errors.New("intio: venció el plazo para enviar un comprobante con esa fecha de emisión")
+	// ErrNotVoidable: solo se da de baja un comprobante aceptado y vigente.
+	ErrNotVoidable = errors.New("intio: solo se da de baja un comprobante aceptado y vigente")
+	// ErrVoidPending: el comprobante ya tiene una baja en curso o aceptada.
+	ErrVoidPending = errors.New("intio: el comprobante ya tiene una baja en curso o aceptada")
 	// ErrNotInReview: solo se resuelve un comprobante en Review.
 	ErrNotInReview = errors.New("intio: el comprobante no está en revisión")
 	// ErrLeaseLost: otro proceso tomó el comprobante.
@@ -138,16 +158,21 @@ var (
 type Store interface {
 	// Insert guarda un comprobante nuevo. Falla con ErrKeyTaken si su ambiente,
 	// empresa y clave ya existen, y con ErrNumberTaken si ya existen su
-	// ambiente, RUC y número.
+	// ambiente, RUC y número. Una baja falla con ErrVoidPending si su
+	// comprobante ya tiene otra que no esté Rejected ni Expired.
 	Insert(ctx context.Context, record Record) error
 	// ByKey y ByID fallan con ErrNotFound si no hay nada.
 	ByKey(ctx context.Context, environment sunat.Environment, companyID, key string) (Record, error)
 	ByID(ctx context.Context, environment sunat.Environment, companyID, id string) (Record, error)
+	// LastNumber es el mayor número guardado de un tipo y una serie, o cero.
+	LastNumber(ctx context.Context, environment sunat.Environment, ruc string, kind cpe.Type, series string) (int, error)
 	// Claim reserva comprobantes: ningún otro Claim los devuelve hasta que se
 	// guarden con release o venza la reserva. Cada uno lleva su Lease.
 	Claim(ctx context.Context, query Query) ([]Record, error)
 	// Save guarda el comprobante y sus eventos, todo o nada. Falla con
-	// ErrLeaseLost si record.Lease ya no es la reserva vigente.
+	// ErrLeaseLost si record.Lease ya no es la reserva vigente. Una baja que se
+	// guarda como Accepted marca a la vez Voided en su comprobante; en ningún
+	// otro caso Save cambia Voided.
 	Save(ctx context.Context, record Record, release bool, events ...Event) error
 	// Pause deja a la empresa fuera de Claim hasta until; cero la reanuda.
 	Pause(ctx context.Context, environment sunat.Environment, companyID string, until time.Time) error

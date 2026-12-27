@@ -135,17 +135,21 @@ func parties(id cpe.ID, issuer cpe.Issuer, customer cpe.Customer) []*xmlw.Node {
 		buyer.Append(cac("RegistrationAddress", addressLine(customer.Address)))
 	}
 	return []*xmlw.Node{
-		cac("Signature",
-			cbc("ID", id.String()),
-			cac("SignatoryParty",
-				cac("PartyIdentification", cbc("ID", issuer.RUC)),
-				cac("PartyName", cbc("Name", issuer.Name))),
-			cac("DigitalSignatureAttachment", cac("ExternalReference", cbc("URI", "#"+signatureID)))),
+		signatureReference(id.String(), issuer),
 		cac("AccountingSupplierParty", supplier),
 		cac("AccountingCustomerParty", cac("Party",
 			cac("PartyIdentification", cbc("ID", customer.Number, "schemeID", string(customer.Identity))),
 			buyer)),
 	}
+}
+
+func signatureReference(id string, issuer cpe.Issuer) *xmlw.Node {
+	return cac("Signature",
+		cbc("ID", id),
+		cac("SignatoryParty",
+			cac("PartyIdentification", cbc("ID", issuer.RUC)),
+			cac("PartyName", cbc("Name", issuer.Name))),
+		cac("DigitalSignatureAttachment", cac("ExternalReference", cbc("URI", "#"+signatureID))))
 }
 
 func payment(i *cpe.Invoice, t cpe.Totals) []*xmlw.Node {

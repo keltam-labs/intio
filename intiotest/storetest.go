@@ -62,6 +62,7 @@ func TestStore(t *testing.T, open func(*testing.T) intio.Store) {
 		r := claim(t, s, query)[0]
 		r.State, r.Code, r.Message, r.Observations, r.CDR = intio.Accepted, 7, "ñ", []string{"4000 - x", "y"}, []byte{9, 0}
 		r.Deadline, r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates = now.Add(time.Hour), true, true, 3, 2
+		r.Ticket = "t"
 		r.NextAttempt, r.UpdatedAt = now.Add(2*time.Hour), now.Add(time.Second)
 		if err := s.Save(t.Context(), r, true); err != nil {
 			t.Fatal(err)
@@ -193,12 +194,73 @@ func TestStore(t *testing.T, open func(*testing.T) intio.Store) {
 		peek(query, "id-3", "id-2", "id-1")
 	})
 
+	t.Run("bajas", func(t *testing.T) {
+		s := open(t)
+		insert(t, s, record(1))
+		void := func(n int) intio.Record {
+			r := record(n)
+			r.Number, r.Voids, r.Reason = cpe.ID{Type: cpe.VoidedDocuments, Series: "20270105", Number: n}, "id-1", "motivo"
+			return r
+		}
+		last := func(series string) int {
+			t.Helper()
+			n, err := s.LastNumber(t.Context(), sunat.Simulated, "20000000001", cpe.VoidedDocuments, series)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		if last("20270105") != 0 {
+			t.Error("hay un correlativo sin bajas")
+		}
+		insert(t, s, void(8))
+		if last("20270105") != 8 || last("20270106") != 0 {
+			t.Error("correlativo equivocado")
+		}
+		if err := s.Insert(t.Context(), void(9)); !errors.Is(err, intio.ErrVoidPending) {
+			t.Errorf("segunda baja: %v", err)
+		}
+		close := func(id string, state intio.State) {
+			t.Helper()
+			q := query
+			q.ID, q.CompanyID = id, "a"
+			r := claim(t, s, q)[0]
+			r.State = state
+			if err := s.Save(t.Context(), r, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		voided := func() bool {
+			t.Helper()
+			r, err := s.ByID(t.Context(), sunat.Simulated, "a", "id-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r.Voided
+		}
+		close("id-8", intio.Rejected)
+		if voided() {
+			t.Error("una baja rechazada anula")
+		}
+		insert(t, s, void(9))
+		close("id-9", intio.Accepted)
+		if !voided() {
+			t.Error("una baja aceptada no anula")
+		}
+		if err := s.Insert(t.Context(), void(10)); !errors.Is(err, intio.ErrVoidPending) {
+			t.Errorf("baja sobre baja: %v", err)
+		}
+		if got, err := s.ByID(t.Context(), sunat.Simulated, "a", "id-9"); err != nil || got.Voids != "id-1" || got.Reason != "motivo" {
+			t.Errorf("baja leída = %+v, %v", got, err)
+		}
+	})
+
 	t.Run("eventos", func(t *testing.T) {
 		s := open(t)
 		insert(t, s, record(1))
 		r := claim(t, s, query)[0]
 		event := intio.Event{
-			ID: "e", Type: intio.DocumentRejected, Environment: sunat.Simulated, CompanyID: "a", RecordID: r.ID, Number: r.Number, Code: 5, Message: "m", At: now,
+			ID: "e", Type: intio.DocumentRejected, Environment: sunat.Simulated, CompanyID: "a", RecordID: r.ID, Voids: "v", Number: r.Number, Code: 5, Message: "m", At: now,
 		}
 		if err := s.Save(t.Context(), r, true, event); err != nil {
 			t.Fatal(err)

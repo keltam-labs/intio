@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/keltam-labs/intio/cpe"
 	"github.com/keltam-labs/intio/sunat"
 )
 
@@ -35,6 +36,20 @@ func TestExternal(t *testing.T) {
 		}
 		root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote"}[string(signed.ID.Type)]
 		byRoot[root] = append(byRoot[root], file)
+		all = append(all, file)
+
+		// De las bajas solo se contrasta la firma: sus XSD no son los de UBL.
+		void, err := sunat.VoidOf(signed.XML, signed.ID, cpe.DateOf(time.Now()), i+1, "Motivo <de> prueba")
+		if err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		if signed, err = sunat.Prepare(void, company(t)); err != nil {
+			t.Fatalf("%s: %v", s.name, err)
+		}
+		file = filepath.Join(dir, signed.Name()+".xml")
+		if err := os.WriteFile(file, signed.XML, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		all = append(all, file)
 	}
 	run := func(name string, args ...string) {

@@ -44,7 +44,7 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 	}
 	var (
 		root     *xmlw.Node
-		shape    form
+		names    []xmlw.Namespace
 		totals   cpe.Totals
 		issued   cpe.Date
 		customer cpe.Customer
@@ -56,7 +56,9 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 			return Signed{}, errors.New("el documento es nil")
 		}
 		if totals, err = d.Calculate(); err == nil {
+			var shape form
 			root, shape = invoiceXML(d, totals, company.Issuer)
+			names = ublNamespaces(shape.root)
 		}
 		issued, customer = d.IssueDate, d.Customer
 	case *cpe.Note:
@@ -64,9 +66,20 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 			return Signed{}, errors.New("el documento es nil")
 		}
 		if totals, err = d.Calculate(); err == nil {
+			var shape form
 			root, shape = noteXML(d, totals, company.Issuer)
+			names = ublNamespaces(shape.root)
 		}
 		issued, customer = d.IssueDate, d.Customer
+	case *cpe.Void:
+		if d == nil {
+			return Signed{}, errors.New("el documento es nil")
+		}
+		if _, err = d.Calculate(); err == nil {
+			var name string
+			root, name = voidXML(d, company.Issuer)
+			names = voidNamespaces(name)
+		}
 	default:
 		return Signed{}, fmt.Errorf("documento %T no admitido", document)
 	}
@@ -75,11 +88,14 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 	}
 
 	signed := Signed{ID: document.ID(), RUC: company.RUC, Totals: totals}
-	if signed.XML, signed.Digest, err = sign(root, ublNamespaces(shape.root), company); err != nil {
+	if signed.XML, signed.Digest, err = sign(root, names, company); err != nil {
 		return Signed{}, err
 	}
 	if signed.ZIP, err = compress(signed.Name()+".xml", signed.XML); err != nil {
 		return Signed{}, err
+	}
+	if signed.ID.IsVoid() {
+		return signed, nil
 	}
 	signed.QR = strings.Join([]string{
 		company.RUC, string(signed.ID.Type), signed.ID.Series, strconv.Itoa(signed.ID.Number),

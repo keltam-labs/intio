@@ -4,7 +4,7 @@ Librería de Go para emitir comprobantes electrónicos peruanos directamente ant
 certificado de la empresa, lo envía y lee la constancia (CDR).
 
 Emite facturas, boletas y notas de crédito y de débito, y se ocupa de lo que pasa cuando SUNAT no responde: cola, reintentos,
-envíos cortados y plazos. Las bajas y las guías de remisión están en el [diseño](doc/diseno.md).
+envíos cortados, plazos y bajas. Las guías de remisión están en el [diseño](doc/diseno.md).
 
 ## El motor
 
@@ -36,6 +36,7 @@ venta y su comprobante juntos, pásale `postgres.WithTx(ctx, tx)`.
 | Estado | Significa |
 |---|---|
 | `queued`, `sending` | Por enviar |
+| `waiting` | Solo en una baja: SUNAT la está procesando |
 | `uncertain` | Salió y no se sabe si llegó; el motor lo averigua |
 | `accepted` | Aceptado; `CDR` y `Observations` tienen la respuesta |
 | `rejected` | Rechazado: se corrige y se emite con otro número |
@@ -43,6 +44,16 @@ venta y su comprobante juntos, pásale `postgres.WithTx(ctx, tx)`.
 | `review` | Lo decide una persona, con `Resolve` |
 
 `registro.QR` y `registro.Digest` sirven para la representación impresa desde el primer momento.
+
+### Bajas
+
+```go
+baja, err := motor.Void(ctx, "empresa-1", "baja-981", registro.ID, "ERROR EN EL RUC")
+```
+
+Intio elige comunicación de baja o resumen diario según el comprobante. Hay 7 días calendario desde la emisión. La baja tiene su
+propio estado y sus eventos (`void.accepted`, `void.rejected`…); al aceptarse, el comprobante queda con `Voided`. Si otro sistema
+también envía bajas de la misma empresa, usa `Config.FirstVoid` para no repetir correlativos.
 
 **Ritmo.** SUNAT rechaza ráfagas, así que cada proceso llama como máximo cada 3 segundos: unos 1200 comprobantes por hora.
 `Config.Pace` lo cambia.

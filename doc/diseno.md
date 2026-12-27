@@ -3,7 +3,7 @@
 Intio es una librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT. Arma el XML, lo firma con el
 certificado de cada empresa, lo envía, sigue su resultado y se recupera sola cuando SUNAT no está disponible.
 
-Estado: fases 1 (núcleo) y 2 (motor) implementadas; siguen las bajas. Módulo: `github.com/keltam-labs/intio`. Repo público, con la «Licencia de uso de Intio» (el texto de la de
+Estado: fases 1 (núcleo), 2 (motor) y 3 (bajas) implementadas; siguen las guías. Módulo: `github.com/keltam-labs/intio`. Repo público, con la «Licencia de uso de Intio» (el texto de la de
 netman, adaptado).
 
 ## 1. Alcance
@@ -61,9 +61,8 @@ registro, err := motor.Submit(ctx, empresaID, clave, documento) // firma y guard
 err = motor.Run(ctx)                                            // envía, averigua y recupera
 ```
 
-Los tipos están en [`intio.go`](../intio.go) y el motor en [`engine.go`](../engine.go). Además de `Submit` y `Run`: `Get`, `Resolve`
+Los tipos están en [`intio.go`](../intio.go) y el motor en [`engine.go`](../engine.go). Además de `Submit` y `Run`: `Void`, `Get`, `Resolve`
 (la decisión de una persona sobre un `review`), `Resume`, `Check`, `Health` y `Step`, una sola pasada para quien use un cron.
-`Void` llega en la fase 3.
 
 - **Transacciones:** con `postgres.WithTx`, `Submit` usa la transacción del integrador, para guardar la venta, su número y su documento
   juntos. `Submit` no hace llamadas a SUNAT, así que esa transacción es corta.
@@ -136,9 +135,14 @@ Antes de vencer se avisa con `deadline.at_risk`.
 
 ## 7. Bajas
 
-- La comunicación de baja agrupa solo documentos generados el mismo día.
-- La baja es otro documento, con su propio estado. El original pasa a `Voided` cuando SUNAT la acepta.
-- El correlativo diario de RA y RC lo lleva Intio, desde un inicio configurable por empresa: otro sistema pudo usar los primeros.
+- Facturas y sus notas van en una comunicación de baja (RA); boletas y las suyas, en un resumen diario (RC) con estado «anulado».
+- Cada baja va en su propio archivo. SUNAT acepta o rechaza el archivo completo: así un comprobante no arrastra a otros.
+- La baja es otro registro, con su propio estado y su ticket. El original pasa a `Voided` cuando SUNAT la acepta, en la misma
+  transacción. Solo se da de baja un comprobante `accepted`, y no admite dos bajas a la vez.
+- **Baja dudosa:** si se corta la respuesta, se pierde el ticket y no hay cómo consultarla. Se reenvía el mismo ZIP; si SUNAT lo
+  rechaza, pasa a `review` y nunca a `rejected`, porque la primera pudo valer.
+- El resumen no informa lo gratuito: beta rechaza los códigos 05, 06 y 07 (2256) y lo acepta sin ellos.
+- El correlativo diario de RA y RC lo lleva Intio, desde un inicio configurable (`FirstVoid`): otro sistema pudo usar los primeros.
 - Las guías no tienen baja en la API usada como referencia: se hace en SOL y se registra a mano.
 
 ## 8. Ambientes
@@ -148,7 +152,7 @@ Antes de vencer se avisa con `deadline.at_risk`.
 | Destino | `intio-sim` | SUNAT beta | SUNAT |
 | Certificado | De prueba, generado | No exige uno registrado en SUNAT | El de la empresa |
 | Facturas, boletas y notas | Sí | Sí | Sí |
-| Bajas y resúmenes | Sí | El WSDL tiene `sendSummary`; la página de SUNAT no los menciona | Sí |
+| Bajas y resúmenes | Sí | Sí, comprobado el 2026-12-27 | Sí |
 | Guías | Sí | Sin dirección oficial conocida | Sí |
 | Validez tributaria | No | No | Sí |
 
@@ -174,7 +178,7 @@ rechazo, observación, credenciales inválidas, número duplicado, ticket en pro
 ## 10. Eventos
 
 `document.accepted`, `document.rejected`, `document.uncertain`, `document.expired`, `document.review`, `deadline.at_risk` y
-`company.paused`. Se guardan en la misma transacción que el cambio que avisan. La caída de un servicio se ve en `Health` y en la
+`company.paused`; y los de una baja, `void.accepted`, `void.rejected`, `void.uncertain`, `void.expired` y `void.review`. Se guardan en la misma transacción que el cambio que avisan. La caída de un servicio se ve en `Health` y en la
 bitácora; el vencimiento del certificado lo devuelve `Check`.
 
 ## 11. Fases

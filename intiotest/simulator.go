@@ -37,10 +37,11 @@ const (
 	BadCredentials Kind = "bad_credentials" // usuario o clave incorrectos
 	Duplicate      Kind = "duplicate"       // número ya registrado por otro sistema
 	UnreadableCDR  Kind = "unreadable_cdr"  // registra y devuelve un CDR dañado
+	Processing     Kind = "processing"      // la baja tarda: su ticket responde dos veces que sigue en proceso
 	Slow           Kind = "slow"            // responde bien después de Delay
 )
 
-var kinds = []Kind{Down, DropBefore, DropAfter, Reject, RejectFault, Observe, BadCredentials, Duplicate, UnreadableCDR, Slow}
+var kinds = []Kind{Down, DropBefore, DropAfter, Reject, RejectFault, Observe, BadCredentials, Duplicate, UnreadableCDR, Processing, Slow}
 
 // Fault es una falla para la próxima llamada.
 type Fault struct {
@@ -66,6 +67,7 @@ func (d *Duration) UnmarshalText(text []byte) error {
 type Record struct {
 	Name     string `json:"name"`
 	Accepted bool   `json:"accepted"`
+	Voided   bool   `json:"voided"`
 	XML      []byte `json:"-"`
 	cdr      []byte
 }
@@ -76,10 +78,18 @@ type Simulator struct {
 	mu      sync.Mutex
 	faults  []Fault
 	records map[string]Record
+	tickets map[string]*ticket
+}
+
+type ticket struct {
+	cdr     []byte
+	pending int
 }
 
 // NewSimulator arma un simulador vacío.
-func NewSimulator() *Simulator { return &Simulator{records: map[string]Record{}} }
+func NewSimulator() *Simulator {
+	return &Simulator{records: map[string]Record{}, tickets: map[string]*ticket{}}
+}
 
 // Next encola fallas: cada llamada siguiente consume una.
 func (s *Simulator) Next(faults ...Fault) {
@@ -130,6 +140,13 @@ type request struct {
 		FileName string `xml:"fileName"`
 		Content  string `xml:"contentFile"`
 	} `xml:"Body>sendBill"`
+	Summary *struct {
+		FileName string `xml:"fileName"`
+		Content  string `xml:"contentFile"`
+	} `xml:"Body>sendSummary"`
+	Ticket *struct {
+		Number string `xml:"ticket"`
+	} `xml:"Body>getStatus"`
 	Status *struct {
 		RUC    string `xml:"rucComprobante"`
 		Type   string `xml:"tipoComprobante"`
@@ -144,8 +161,8 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var call request
-	if err := xml.NewDecoder(io.LimitReader(r.Body, 20<<20)).Decode(&call); err != nil || call.Send == nil && call.Status == nil {
-		http.Error(w, "el simulador atiende sendBill y getStatusCdr", http.StatusBadRequest)
+	if err := xml.NewDecoder(io.LimitReader(r.Body, 20<<20)).Decode(&call); err != nil || call.Send == nil && call.Status == nil && call.Summary == nil && call.Ticket == nil {
+		http.Error(w, "el simulador atiende sendBill, sendSummary, getStatus y getStatusCdr", http.StatusBadRequest)
 		return
 	}
 	fault := s.pop()
@@ -163,6 +180,10 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	case fault.Kind == BadCredentials, len(call.Username) <= 11 || call.Password == "":
 		soapFault(w, 102, "Usuario o contraseña incorrectos")
+	case call.Summary != nil:
+		s.summary(w, call, fault)
+	case call.Ticket != nil:
+		s.ticket(w, call, fault)
 	case call.Status != nil:
 		s.status(w, call)
 	default:
@@ -172,7 +193,7 @@ func (s *Simulator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Simulator) send(w http.ResponseWriter, call request, fault Fault) {
 	name := strings.TrimSuffix(call.Send.FileName, ".zip")
-	id, content, err := open(name, call.Username, call.Send.Content)
+	id, content, err := open(name, call.Username, call.Send.Content, namePattern)
 	if err != nil {
 		soapFault(w, 306, err.Error())
 		return
@@ -262,7 +283,7 @@ func (s *Simulator) control(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(s.Records())
 	case "POST /_sim/reset":
 		s.mu.Lock()
-		s.faults, s.records = nil, map[string]Record{}
+		s.faults, s.records, s.tickets = nil, map[string]Record{}, map[string]*ticket{}
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	default:
@@ -270,11 +291,14 @@ func (s *Simulator) control(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var namePattern = regexp.MustCompile(`^(\d{11})-(01|03|07|08)-([A-Z0-9]{4}-\d{1,8})$`)
+var (
+	namePattern = regexp.MustCompile(`^(\d{11})-(01|03|07|08)-([A-Z0-9]{4}-\d{1,8})$`)
+	voidPattern = regexp.MustCompile(`^(\d{11})-(RA|RC)-(\d{8}-\d{1,5})$`)
+)
 
 // open comprueba el nombre, el ZIP y que el XML sea del comprobante anunciado.
-func open(name, username, encoded string) (id string, content []byte, err error) {
-	parts := namePattern.FindStringSubmatch(name)
+func open(name, username, encoded string, pattern *regexp.Regexp) (id string, content []byte, err error) {
+	parts := pattern.FindStringSubmatch(name)
 	if parts == nil {
 		return "", nil, fmt.Errorf("el nombre %q no es válido", name)
 	}
@@ -304,15 +328,20 @@ func open(name, username, encoded string) (id string, content []byte, err error)
 		XMLName xml.Name
 		ID      string `xml:"ID"`
 		RUC     string `xml:"AccountingSupplierParty>Party>PartyIdentification>ID"`
+		VoidRUC string `xml:"AccountingSupplierParty>CustomerAssignedAccountID"`
 	}
 	if err := xml.Unmarshal(content, &document); err != nil {
 		return "", nil, errors.New("el XML no se puede leer")
 	}
-	root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote"}[parts[2]]
-	if document.XMLName.Local != root || document.ID != parts[3] || document.RUC != parts[1] {
+	root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote", "RA": "VoidedDocuments", "RC": "SummaryDocuments"}[parts[2]]
+	id = parts[3]
+	if voidPattern.MatchString(name) {
+		id = parts[2] + "-" + id
+	}
+	if document.XMLName.Local != root || document.ID != id || document.RUC+document.VoidRUC != parts[1] {
 		return "", nil, errors.New("el XML no corresponde al nombre del archivo")
 	}
-	return parts[3], content, nil
+	return id, content, nil
 }
 
 func buildCDR(id, name string, code int, description, note string) ([]byte, error) {

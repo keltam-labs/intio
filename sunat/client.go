@@ -156,6 +156,51 @@ func (c *Client) SendBill(ctx context.Context, company Company, signed Signed) (
 	return decodeCDR(response.Content, signed.ID)
 }
 
+// SendSummary envía una baja y devuelve su ticket. El resultado se pide después
+// con GetStatus.
+func (c *Client) SendSummary(ctx context.Context, company Company, signed Signed) (ticket string, err error) {
+	if signed.RUC != company.RUC {
+		return "", &Error{Class: NotSent, Message: "la baja es de otra empresa"}
+	}
+	var response struct {
+		Ticket string `xml:"Body>sendSummaryResponse>ticket"`
+	}
+	body := `<ser:sendSummary><fileName>` + xmlw.EscapeText(signed.Name()) + `.zip</fileName><contentFile>` +
+		base64.StdEncoding.EncodeToString(signed.ZIP) + `</contentFile></ser:sendSummary>`
+	if err := c.call(ctx, c.billURL, "urn:sendSummary", company, body, &response); err != nil {
+		return "", err
+	}
+	if ticket = strings.TrimSpace(response.Ticket); ticket == "" {
+		return "", &Error{Class: Unknown, Message: "SUNAT respondió sin un ticket"}
+	}
+	return ticket, nil
+}
+
+// ticketProcessing es el código de un ticket que SUNAT todavía procesa.
+const ticketProcessing = "98"
+
+// GetStatus pide el resultado de una baja. Se puede repetir. Mientras SUNAT la
+// procesa devuelve nil sin error.
+func (c *Client) GetStatus(ctx context.Context, company Company, ticket string, id cpe.ID) (*CDR, error) {
+	var response struct {
+		Code    string `xml:"Body>getStatusResponse>status>statusCode"`
+		Content string `xml:"Body>getStatusResponse>status>content"`
+	}
+	body := `<ser:getStatus><ticket>` + xmlw.EscapeText(ticket) + `</ticket></ser:getStatus>`
+	if err := c.call(ctx, c.billURL, "urn:getStatus", company, body, &response); err != nil {
+		return nil, err
+	}
+	code := strings.TrimSpace(response.Code)
+	if strings.TrimLeft(code, "0") == ticketProcessing {
+		return nil, nil
+	}
+	cdr, err := decodeCDR(response.Content, id)
+	if err != nil {
+		return nil, err
+	}
+	return &cdr, nil
+}
+
 // Status es la respuesta de una consulta de CDR.
 type Status struct {
 	Code    string
@@ -220,6 +265,9 @@ func decodeCDR(content string, id cpe.ID) (CDR, error) {
 
 // sameNumber compara sin contar los ceros a la izquierda del número.
 func sameNumber(reference string, id cpe.ID) bool {
+	if id.IsVoid() {
+		reference = strings.TrimPrefix(reference, string(id.Type)+"-")
+	}
 	series, number, found := strings.Cut(reference, "-")
 	n, err := strconv.Atoi(number)
 	return found && err == nil && series == id.Series && n == id.Number

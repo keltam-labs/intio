@@ -44,6 +44,9 @@ const (
 	graceAfterDeadline = 24 * time.Hour
 
 	maxKeyLength = 200
+
+	firstPoll       = 10 * time.Second
+	voidNumberTries = 10
 )
 
 // Config configura un motor.
@@ -69,6 +72,9 @@ type Config struct {
 	// Risk es con cuánta anticipación se avisa que vence un plazo; cero es 24
 	// horas.
 	Risk time.Duration
+	// FirstVoid es el primer correlativo de las bajas de cada día; cero es 1.
+	// Sirve si otro sistema también envía bajas de las mismas empresas.
+	FirstVoid int
 }
 
 // Engine es el motor. Se puede usar desde varias goroutines, y varios procesos
@@ -117,6 +123,9 @@ func (e *Engine) Submit(ctx context.Context, companyID, key string, document cpe
 	if companyID == "" || key == "" || utf8.RuneCountInString(key) > maxKeyLength {
 		return Record{}, fmt.Errorf("intio: companyID y key son obligatorios, y key admite hasta %d caracteres", maxKeyLength)
 	}
+	if _, ok := document.(*cpe.Void); ok {
+		return Record{}, errors.New("intio: las bajas se piden con Void")
+	}
 	company, err := e.Companies.Company(ctx, companyID)
 	if err != nil {
 		return Record{}, fmt.Errorf("intio: leer la empresa: %w", err)
@@ -130,15 +139,10 @@ func (e *Engine) Submit(ctx context.Context, companyID, key string, document cpe
 	if err != nil {
 		return Record{}, err
 	}
-	now := e.clock()
-	deadline := deadlineOf(document)
-	if !deadline.IsZero() && !now.Before(deadline) {
+	record := e.newRecord(companyID, key, signed, deadlineOf(document))
+	record.Fingerprint = fingerprint(document)
+	if e.pastDeadline(record) {
 		return Record{}, ErrPastDeadline
-	}
-	record := Record{
-		ID: rand.Text(), Environment: e.environment, CompanyID: companyID, Key: key, Fingerprint: fingerprint(document),
-		RUC: signed.RUC, Number: signed.ID, Digest: signed.Digest, QR: signed.QR, XML: signed.XML, ZIP: signed.ZIP,
-		State: Queued, Deadline: deadline, NextAttempt: now, CreatedAt: now, UpdatedAt: now,
 	}
 	err = e.Store.Insert(ctx, record)
 	if errors.Is(err, ErrKeyTaken) {
@@ -154,6 +158,81 @@ func (e *Engine) Submit(ctx context.Context, companyID, key string, document cpe
 	}
 	e.notify()
 	return record, nil
+}
+
+func (e *Engine) newRecord(companyID, key string, signed sunat.Signed, deadline time.Time) Record {
+	now := e.clock()
+	return Record{
+		ID: rand.Text(), Environment: e.environment, CompanyID: companyID, Key: key,
+		RUC: signed.RUC, Number: signed.ID, Digest: signed.Digest, QR: signed.QR, XML: signed.XML, ZIP: signed.ZIP,
+		State: Queued, Deadline: deadline, NextAttempt: now, CreatedAt: now, UpdatedAt: now,
+	}
+}
+
+// Void pide la baja de un comprobante aceptado: una comunicación de baja para
+// facturas y sus notas, o un resumen diario para boletas y las suyas. Devuelve
+// la baja, que tiene su propio estado; el comprobante queda Voided cuando SUNAT
+// la acepta. No llama a SUNAT, y repetirla con la misma clave devuelve la misma
+// baja.
+func (e *Engine) Void(ctx context.Context, companyID, key, recordID, reason string) (Record, error) {
+	if companyID == "" || key == "" || utf8.RuneCountInString(key) > maxKeyLength {
+		return Record{}, fmt.Errorf("intio: companyID y key son obligatorios, y key admite hasta %d caracteres", maxKeyLength)
+	}
+	same := func() (Record, error) {
+		previous, err := e.Store.ByKey(ctx, e.environment, companyID, key)
+		if err == nil && (previous.Voids != recordID || previous.Reason != reason) {
+			return Record{}, ErrKeyReused
+		}
+		return previous, err
+	}
+	if previous, err := same(); !errors.Is(err, ErrNotFound) {
+		return previous, err
+	}
+	original, err := e.Get(ctx, companyID, recordID)
+	if err != nil {
+		return Record{}, err
+	}
+	if original.State != Accepted || original.Voided || original.Voids != "" {
+		return Record{}, ErrNotVoidable
+	}
+	company, err := e.Companies.Company(ctx, companyID)
+	if err != nil {
+		return Record{}, fmt.Errorf("intio: leer la empresa: %w", err)
+	}
+	if company.RUC != original.RUC {
+		return Record{}, errors.New("intio: el RUC de la empresa cambió desde que emitió el comprobante")
+	}
+	for range voidNumberTries {
+		void, err := sunat.VoidOf(original.XML, original.Number, cpe.DateOf(e.clock()), 1, reason)
+		if err != nil {
+			return Record{}, fmt.Errorf("intio: %w", err)
+		}
+		last, err := e.Store.LastNumber(ctx, e.environment, original.RUC, void.Type, void.ID().Series)
+		if err != nil {
+			return Record{}, err
+		}
+		void.Number = max(last+1, e.FirstVoid)
+		signed, err := sunat.Prepare(void, company)
+		if err != nil {
+			return Record{}, err
+		}
+		record := e.newRecord(companyID, key, signed, deadlineOf(void))
+		record.Voids, record.Reason = recordID, reason
+		if e.pastDeadline(record) {
+			return Record{}, ErrPastDeadline
+		}
+		switch err := e.Store.Insert(ctx, record); {
+		case err == nil:
+			e.notify()
+			return record, nil
+		case errors.Is(err, ErrKeyTaken):
+			return same()
+		case !errors.Is(err, ErrNumberTaken):
+			return Record{}, err
+		}
+		// Otra baja tomó el correlativo: se prueba con el siguiente.
+	}
+	return Record{}, fmt.Errorf("intio: demasiadas bajas a la vez: %w", ErrNumberTaken)
 }
 
 func (e *Engine) sameContent(previous Record, document cpe.Document) (Record, error) {
@@ -331,9 +410,9 @@ func (e *Engine) claim(ctx context.Context) ([]Record, error) {
 		breaker *breaker
 		states  []State
 	}
-	groups := []group{{&e.consult, []State{Sending, Uncertain}}, {&e.bill, []State{Queued}}}
+	groups := []group{{&e.consult, []State{Sending, Uncertain}}, {&e.bill, []State{Queued, Waiting}}}
 	if !e.Client.CanConsult() {
-		groups = []group{{&e.bill, []State{Sending, Uncertain, Queued}}}
+		groups = []group{{&e.bill, []State{Sending, Uncertain, Queued, Waiting}}}
 	}
 	var records []Record
 	now := e.clock()
@@ -428,7 +507,12 @@ func (e *Engine) process(ctx context.Context, record Record) {
 		e.review(ctx, record, "el RUC de la empresa cambió desde que se firmó")
 		return
 	}
-	if record.State == Uncertain && e.Client.CanConsult() {
+	if record.State == Waiting {
+		e.poll(ctx, record, company)
+		return
+	}
+	// SUNAT solo entrega constancias de comprobantes: una baja dudosa se reenvía.
+	if record.State == Uncertain && record.Voids == "" && e.Client.CanConsult() {
 		e.ask(ctx, record, company)
 		return
 	}
@@ -457,10 +541,21 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 		return
 	}
 	// La llamada no se corta al apagar: perder la respuesta es peor que esperar.
-	cdr, err := e.Client.SendBill(context.WithoutCancel(ctx), company, sunat.Signed{
-		ID: record.Number, RUC: record.RUC, XML: record.XML, ZIP: record.ZIP,
-	})
+	var cdr sunat.CDR
+	var err error
+	signed := sunat.Signed{ID: record.Number, RUC: record.RUC, XML: record.XML, ZIP: record.ZIP}
+	if record.Voids != "" {
+		record.Ticket, err = e.Client.SendSummary(context.WithoutCancel(ctx), company, signed)
+	} else {
+		cdr, err = e.Client.SendBill(context.WithoutCancel(ctx), company, signed)
+	}
 	e.measure(ctx, &e.bill, "bill", err)
+	if err == nil && record.Voids != "" {
+		record.State, record.Code, record.Message = Waiting, 0, "SUNAT procesa la baja"
+		record.NextAttempt = e.clock().Add(firstPoll)
+		e.save(ctx, record, true)
+		return
+	}
 	if err == nil {
 		e.close(ctx, record, cdr)
 		return
@@ -471,8 +566,7 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 	}
 	switch sunat.ClassOf(err) {
 	case sunat.Refused:
-		record.State = Rejected
-		e.save(ctx, record, true, e.event(record, DocumentRejected)...)
+		e.reject(ctx, record)
 	case sunat.NotSent:
 		record.State = Queued
 		e.retryLater(ctx, record)
@@ -484,8 +578,8 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 		switch {
 		case !record.Ambiguous:
 			e.review(ctx, record, "SUNAT ya tenía ese número antes del primer envío: lo emitió otro sistema")
-		case !e.Client.CanConsult():
-			e.review(ctx, record, "SUNAT ya tiene ese número y este ambiente no permite pedir su constancia")
+		case record.Voids != "" || !e.Client.CanConsult():
+			e.review(ctx, record, "SUNAT ya tiene ese número y no se puede pedir su constancia")
 		default:
 			record.State = Uncertain
 			e.retryLater(ctx, record)
@@ -502,6 +596,48 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 		}
 		e.retryLater(ctx, record, events...)
 	}
+}
+
+// poll pide el resultado de una baja con su ticket.
+func (e *Engine) poll(ctx context.Context, record Record, company sunat.Company) {
+	if err := e.pace(ctx); err != nil {
+		e.save(ctx, record, true)
+		return
+	}
+	record.Attempts++
+	cdr, err := e.Client.GetStatus(context.WithoutCancel(ctx), company, record.Ticket, record.Number)
+	e.measure(ctx, &e.bill, "bill", err)
+	if cdr != nil {
+		e.close(ctx, record, *cdr)
+		return
+	}
+	if err != nil {
+		record.Code, record.Message = describe(err)
+		if sunat.ClassOf(err) == sunat.Credentials {
+			e.pause(ctx, record)
+			return
+		}
+		if record.Code > 0 && record.Attempts >= maxCodedFailures && !unavailable(err) {
+			e.review(ctx, record, fmt.Sprintf("SUNAT responde siempre lo mismo: %s", record.Message))
+			return
+		}
+	}
+	if e.graceOver(record) {
+		e.review(ctx, record, "venció el plazo y SUNAT no da el resultado de la baja")
+		return
+	}
+	e.retryLater(ctx, record)
+}
+
+// reject cierra un rechazo. El de una baja que se envió más de una vez puede ser
+// porque la primera sí valió: eso lo decide una persona.
+func (e *Engine) reject(ctx context.Context, record Record) {
+	if record.Voids != "" && record.Ambiguous {
+		e.review(ctx, record, "SUNAT rechazó el reenvío, pero el primer envío pudo valer: "+record.Message)
+		return
+	}
+	record.State = Rejected
+	e.save(ctx, record, true, e.event(record, DocumentRejected)...)
 }
 
 // ask pide a SUNAT la constancia de un envío incierto.
@@ -556,12 +692,12 @@ func (e *Engine) graceOver(record Record) bool {
 
 func (e *Engine) close(ctx context.Context, record Record, cdr sunat.CDR) {
 	record.Code, record.Message, record.Observations, record.CDR = cdr.Code, cdr.Description, cdr.Observations, cdr.Raw
-	kind := DocumentRejected
-	record.State = Rejected
-	if cdr.Accepted() {
-		record.State, kind = Accepted, DocumentAccepted
+	if !cdr.Accepted() {
+		e.reject(ctx, record)
+		return
 	}
-	e.save(ctx, record, true, e.event(record, kind)...)
+	record.State = Accepted
+	e.save(ctx, record, true, e.event(record, DocumentAccepted)...)
 }
 
 func (e *Engine) pause(ctx context.Context, record Record) {
@@ -657,12 +793,21 @@ func (e *Engine) pace(ctx context.Context) error {
 	}
 }
 
+// voidEvents son los eventos de una baja que equivalen a los de un comprobante.
+var voidEvents = map[EventType]EventType{
+	DocumentAccepted: VoidAccepted, DocumentRejected: VoidRejected, DocumentUncertain: VoidUncertain,
+	DocumentExpired: VoidExpired, DocumentReview: VoidReview,
+}
+
 func (e *Engine) event(record Record, kind EventType) []Event {
+	if equivalent, ok := voidEvents[kind]; ok && record.Voids != "" {
+		kind = equivalent
+	}
 	if e.OnEvent == nil {
 		return nil
 	}
 	return []Event{{
-		ID: rand.Text(), Type: kind, Environment: e.environment, CompanyID: record.CompanyID, RecordID: record.ID,
+		ID: rand.Text(), Type: kind, Environment: e.environment, CompanyID: record.CompanyID, RecordID: record.ID, Voids: record.Voids,
 		Number: record.Number, Code: record.Code, Message: record.Message, At: e.clock(),
 	}}
 }

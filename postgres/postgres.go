@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/keltam-labs/intio"
+	"github.com/keltam-labs/intio/cpe"
 	"github.com/keltam-labs/intio/sunat"
 )
 
@@ -57,6 +58,7 @@ func WithTx(ctx context.Context, tx *sql.Tx) context.Context {
 type querier interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 func (s *Store) querier(ctx context.Context) querier {
@@ -85,7 +87,8 @@ func (s *Store) inTx(ctx context.Context, do func(*sql.Tx) error) error {
 }
 
 const columns = `id, environment, company_id, key, fingerprint, ruc, type, series, number, digest, qr, xml, zip, state, code, message,
-	observations, cdr, deadline, at_risk, ambiguous, attempts, duplicates, next_attempt, created_at, updated_at, lease`
+	observations, cdr, deadline, at_risk, ambiguous, attempts, duplicates, next_attempt, created_at, updated_at,
+	voided, voids, reason, ticket, lease`
 
 func scan(rows *sql.Rows) (r intio.Record, err error) {
 	var observations string
@@ -93,7 +96,8 @@ func scan(rows *sql.Rows) (r intio.Record, err error) {
 	var lease sql.NullString
 	err = rows.Scan(&r.ID, &r.Environment, &r.CompanyID, &r.Key, &r.Fingerprint, &r.RUC, &r.Number.Type, &r.Number.Series, &r.Number.Number,
 		&r.Digest, &r.QR, &r.XML, &r.ZIP, &r.State, &r.Code, &r.Message, &observations, &r.CDR, &deadline, &r.AtRisk, &r.Ambiguous,
-		&r.Attempts, &r.Duplicates, &r.NextAttempt, &r.CreatedAt, &r.UpdatedAt, &lease)
+		&r.Attempts, &r.Duplicates, &r.NextAttempt, &r.CreatedAt, &r.UpdatedAt,
+		&r.Voided, &r.Voids, &r.Reason, &r.Ticket, &lease)
 	if err != nil {
 		return r, err
 	}
@@ -136,11 +140,12 @@ func (s *Store) Insert(ctx context.Context, r intio.Record) error {
 	// ON CONFLICT, y no el error de unicidad, para no abortar la transacción del
 	// integrador.
 	result, err := s.querier(ctx).ExecContext(ctx, `INSERT INTO intio_records (`+columns+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,NULL)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,NULL)
 		ON CONFLICT DO NOTHING`,
 		r.ID, string(r.Environment), r.CompanyID, r.Key, r.Fingerprint, r.RUC, string(r.Number.Type), r.Number.Series, r.Number.Number,
 		r.Digest, r.QR, r.XML, r.ZIP, string(r.State), r.Code, r.Message, observations, r.CDR, nullTime(r.Deadline), r.AtRisk, r.Ambiguous,
-		r.Attempts, r.Duplicates, r.NextAttempt, r.CreatedAt, r.UpdatedAt)
+		r.Attempts, r.Duplicates, r.NextAttempt, r.CreatedAt, r.UpdatedAt,
+		r.Voided, r.Voids, r.Reason, r.Ticket)
 	if err != nil {
 		return fmt.Errorf("intio/postgres: %w", err)
 	}
@@ -151,15 +156,31 @@ func (s *Store) Insert(ctx context.Context, r intio.Record) error {
 	if inserted == 1 {
 		return nil
 	}
-	_, err = s.ByKey(ctx, r.Environment, r.CompanyID, r.Key)
-	switch {
-	case err == nil:
+	if _, err = s.ByKey(ctx, r.Environment, r.CompanyID, r.Key); err == nil {
 		return intio.ErrKeyTaken
-	case errors.Is(err, intio.ErrNotFound):
-		return intio.ErrNumberTaken
-	default:
+	} else if !errors.Is(err, intio.ErrNotFound) {
 		return err
 	}
+	pending, err := s.number(ctx, `SELECT count(*) FROM intio_records WHERE voids = $1 AND voids <> '' AND state NOT IN ('rejected', 'expired')`, r.Voids)
+	if err != nil {
+		return err
+	}
+	if pending > 0 {
+		return intio.ErrVoidPending
+	}
+	return intio.ErrNumberTaken
+}
+
+func (s *Store) LastNumber(ctx context.Context, environment sunat.Environment, ruc string, kind cpe.Type, series string) (int, error) {
+	return s.number(ctx, `SELECT coalesce(max(number), 0) FROM intio_records WHERE environment = $1 AND ruc = $2 AND type = $3 AND series = $4`,
+		string(environment), ruc, string(kind), series)
+}
+
+func (s *Store) number(ctx context.Context, query string, args ...any) (n int, err error) {
+	if err := s.querier(ctx).QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("intio/postgres: %w", err)
+	}
+	return n, nil
 }
 
 func (s *Store) ByKey(ctx context.Context, environment sunat.Environment, companyID, key string) (intio.Record, error) {
@@ -243,11 +264,11 @@ func (s *Store) Save(ctx context.Context, r intio.Record, release bool, events .
 	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE intio_records SET state = $3, code = $4, message = $5, observations = $6, cdr = $7,
-				deadline = $8, at_risk = $9, ambiguous = $10, attempts = $11, duplicates = $12, next_attempt = $13, updated_at = $14,
+				deadline = $8, at_risk = $9, ambiguous = $10, attempts = $11, duplicates = $12, next_attempt = $13, updated_at = $14, ticket = $16,
 				lease = CASE WHEN $15 THEN NULL ELSE lease END, leased_until = CASE WHEN $15 THEN NULL ELSE leased_until END
 			WHERE id = $1 AND lease = $2`,
 			r.ID, r.Lease, string(r.State), r.Code, r.Message, observations, r.CDR,
-			nullTime(r.Deadline), r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates, r.NextAttempt, r.UpdatedAt, release)
+			nullTime(r.Deadline), r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates, r.NextAttempt, r.UpdatedAt, release, r.Ticket)
 		if err != nil {
 			return fmt.Errorf("intio/postgres: %w", err)
 		}
@@ -258,12 +279,17 @@ func (s *Store) Save(ctx context.Context, r intio.Record, release bool, events .
 		if saved == 0 {
 			return intio.ErrLeaseLost
 		}
+		if r.Voids != "" && r.State == intio.Accepted {
+			if _, err := tx.ExecContext(ctx, `UPDATE intio_records SET voided = true WHERE id = $1`, r.Voids); err != nil {
+				return fmt.Errorf("intio/postgres: %w", err)
+			}
+		}
 		for _, e := range events {
 			_, err := tx.ExecContext(ctx, `INSERT INTO intio_events
-				(id, type, environment, company_id, record_id, number_type, series, number, code, message, at)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+				(id, type, environment, company_id, record_id, number_type, series, number, code, message, at, voids)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
 				e.ID, string(e.Type), string(e.Environment), e.CompanyID, e.RecordID,
-				string(e.Number.Type), e.Number.Series, e.Number.Number, e.Code, e.Message, e.At)
+				string(e.Number.Type), e.Number.Series, e.Number.Number, e.Code, e.Message, e.At, e.Voids)
 			if err != nil {
 				return fmt.Errorf("intio/postgres: %w", err)
 			}
@@ -292,7 +318,7 @@ func (s *Store) ClaimEvents(ctx context.Context, environment sunat.Environment, 
 		), claimed AS (
 			UPDATE intio_events SET leased_until = $3 FROM picked WHERE id = picked_id RETURNING intio_events.*
 		)
-		SELECT id, type, environment, company_id, record_id, number_type, series, number, code, message, at FROM claimed ORDER BY sequence`,
+		SELECT id, type, environment, company_id, record_id, number_type, series, number, code, message, at, voids FROM claimed ORDER BY sequence`,
 		string(environment), now, now.Add(lease), limit)
 	if err != nil {
 		return nil, fmt.Errorf("intio/postgres: %w", err)
@@ -302,7 +328,7 @@ func (s *Store) ClaimEvents(ctx context.Context, environment sunat.Environment, 
 	for rows.Next() {
 		var e intio.Event
 		if err := rows.Scan(&e.ID, &e.Type, &e.Environment, &e.CompanyID, &e.RecordID,
-			&e.Number.Type, &e.Number.Series, &e.Number.Number, &e.Code, &e.Message, &e.At); err != nil {
+			&e.Number.Type, &e.Number.Series, &e.Number.Number, &e.Code, &e.Message, &e.At, &e.Voids); err != nil {
 			return nil, fmt.Errorf("intio/postgres: %w", err)
 		}
 		events = append(events, e)

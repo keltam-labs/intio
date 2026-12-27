@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/keltam-labs/intio"
+	"github.com/keltam-labs/intio/cpe"
 	"github.com/keltam-labs/intio/sunat"
 )
 
@@ -64,6 +65,11 @@ func (s *Store) Insert(_ context.Context, record intio.Record) error {
 	}); taken {
 		return intio.ErrNumberTaken
 	}
+	if _, pending := s.find(func(r *storedRecord) bool {
+		return record.Voids != "" && r.Voids == record.Voids && r.State != intio.Rejected && r.State != intio.Expired
+	}); pending {
+		return intio.ErrVoidPending
+	}
 	record.Lease = ""
 	s.records[record.ID] = &storedRecord{Record: record}
 	return nil
@@ -79,6 +85,18 @@ func (s *Store) ByID(_ context.Context, environment sunat.Environment, companyID
 	return s.get(func(r *storedRecord) bool {
 		return r.Environment == environment && r.CompanyID == companyID && r.ID == id
 	})
+}
+
+func (s *Store) LastNumber(_ context.Context, environment sunat.Environment, ruc string, kind cpe.Type, series string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last := 0
+	for _, r := range s.records {
+		if r.Environment == environment && r.RUC == ruc && r.Number.Type == kind && r.Number.Series == series {
+			last = max(last, r.Number.Number)
+		}
+	}
+	return last, nil
 }
 
 func (s *Store) get(match func(*storedRecord) bool) (intio.Record, error) {
@@ -139,7 +157,11 @@ func (s *Store) Save(_ context.Context, record intio.Record, release bool, event
 	if stored == nil || record.Lease == "" || stored.Lease != record.Lease {
 		return intio.ErrLeaseLost
 	}
+	record.Voided = stored.Voided
 	stored.Record = record
+	if original := s.records[record.Voids]; original != nil && record.State == intio.Accepted {
+		original.Voided = true
+	}
 	if release {
 		stored.Lease, stored.until = "", time.Time{}
 	}
