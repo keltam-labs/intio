@@ -184,16 +184,25 @@ func (s *Store) number(ctx context.Context, query string, args ...any) (n int, e
 }
 
 func (s *Store) ByKey(ctx context.Context, environment sunat.Environment, companyID, key string) (intio.Record, error) {
-	return s.one(ctx, "key", environment, companyID, key)
+	return s.one(ctx, environment, companyID, "key = $3", key)
 }
 
 func (s *Store) ByID(ctx context.Context, environment sunat.Environment, companyID, id string) (intio.Record, error) {
-	return s.one(ctx, "id", environment, companyID, id)
+	return s.one(ctx, environment, companyID, "id = $3", id)
 }
 
-func (s *Store) one(ctx context.Context, column string, environment sunat.Environment, companyID, value string) (intio.Record, error) {
-	records, err := s.records(ctx, `SELECT `+columns+` FROM intio_records WHERE environment = $1 AND company_id = $2 AND `+column+` = $3`,
-		string(environment), companyID, value)
+func (s *Store) ByNumber(ctx context.Context, environment sunat.Environment, companyID string, number cpe.ID) (intio.Record, error) {
+	return s.one(ctx, environment, companyID, "type = $3 AND series = $4 AND number = $5", string(number.Type), number.Series, number.Number)
+}
+
+func (s *Store) LastVoid(ctx context.Context, environment sunat.Environment, companyID, recordID string) (intio.Record, error) {
+	return s.one(ctx, environment, companyID, "voids = $3 AND voids <> '' ORDER BY created_at DESC, id DESC LIMIT 1", recordID)
+}
+
+// one lee un comprobante de la empresa; where usa sus args desde $3.
+func (s *Store) one(ctx context.Context, environment sunat.Environment, companyID, where string, args ...any) (intio.Record, error) {
+	records, err := s.records(ctx, `SELECT `+columns+` FROM intio_records WHERE environment = $1 AND company_id = $2 AND `+where,
+		append([]any{string(environment), companyID}, args...)...)
 	if err != nil {
 		return intio.Record{}, err
 	}

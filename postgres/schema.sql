@@ -41,6 +41,8 @@ CREATE INDEX IF NOT EXISTS intio_records_open ON intio_records (environment, sta
 CREATE UNIQUE INDEX IF NOT EXISTS intio_records_void ON intio_records (voids)
     WHERE voids <> '' AND state NOT IN ('rejected', 'expired');
 
+CREATE INDEX IF NOT EXISTS intio_records_voids ON intio_records (voids, created_at) WHERE voids <> '';
+
 CREATE TABLE IF NOT EXISTS intio_events (
     id            text PRIMARY KEY,
     sequence      bigint GENERATED ALWAYS AS IDENTITY,

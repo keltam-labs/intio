@@ -247,6 +247,17 @@ func (e *Engine) Get(ctx context.Context, companyID, recordID string) (Record, e
 	return e.Store.ByID(ctx, e.environment, companyID, recordID)
 }
 
+// Find devuelve un comprobante de la empresa por su tipo, serie y número.
+func (e *Engine) Find(ctx context.Context, companyID string, number cpe.ID) (Record, error) {
+	return e.Store.ByNumber(ctx, e.environment, companyID, number)
+}
+
+// LastVoid devuelve la última baja que se pidió de un comprobante, en
+// cualquier estado. Falla con ErrNotFound si nunca se pidió una.
+func (e *Engine) LastVoid(ctx context.Context, companyID, recordID string) (Record, error) {
+	return e.Store.LastVoid(ctx, e.environment, companyID, recordID)
+}
+
 // Decision es lo que resuelve una persona sobre un comprobante en Review.
 type Decision string
 

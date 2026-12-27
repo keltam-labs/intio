@@ -106,6 +106,38 @@ func TestStore(t *testing.T, open func(*testing.T) intio.Store) {
 		insert(t, s, same)
 	})
 
+	t.Run("busca por número y por baja", func(t *testing.T) {
+		s := open(t)
+		void := func(n int, at time.Duration, state intio.State) intio.Record {
+			r := record(n)
+			r.Number = cpe.ID{Type: cpe.VoidedDocuments, Series: "20270105", Number: n}
+			r.Voids, r.State, r.CreatedAt = "id-1", state, now.Add(at)
+			return r
+		}
+		insert(t, s, record(1), record(2), void(4, time.Hour, intio.Rejected), void(3, 0, intio.Rejected))
+		if r, err := s.ByNumber(t.Context(), sunat.Simulated, "a", record(2).Number); err != nil || r.ID != "id-2" {
+			t.Errorf("por número = %q, %v", r.ID, err)
+		}
+		if r, err := s.LastVoid(t.Context(), sunat.Simulated, "a", "id-1"); err != nil || r.ID != "id-4" {
+			t.Errorf("última baja = %q, %v", r.ID, err)
+		}
+		boleta := record(1).Number
+		boleta.Type = cpe.Boleta
+		for name, find := range map[string]func() (intio.Record, error){
+			"otra empresa":          func() (intio.Record, error) { return s.ByNumber(t.Context(), sunat.Simulated, "b", record(1).Number) },
+			"otro ambiente":         func() (intio.Record, error) { return s.ByNumber(t.Context(), sunat.Beta, "a", record(1).Number) },
+			"otro tipo":             func() (intio.Record, error) { return s.ByNumber(t.Context(), sunat.Simulated, "a", boleta) },
+			"sin baja":              func() (intio.Record, error) { return s.LastVoid(t.Context(), sunat.Simulated, "a", "id-2") },
+			"baja sin comprobante":  func() (intio.Record, error) { return s.LastVoid(t.Context(), sunat.Simulated, "a", "") },
+			"baja de otra empresa":  func() (intio.Record, error) { return s.LastVoid(t.Context(), sunat.Simulated, "b", "id-1") },
+			"baja de otro ambiente": func() (intio.Record, error) { return s.LastVoid(t.Context(), sunat.Beta, "a", "id-1") },
+		} {
+			if r, err := find(); !errors.Is(err, intio.ErrNotFound) {
+				t.Errorf("%s = %q, %v", name, r.ID, err)
+			}
+		}
+	})
+
 	t.Run("no repite clave ni número", func(t *testing.T) {
 		s := open(t)
 		insert(t, s, record(1))

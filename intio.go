@@ -164,6 +164,10 @@ type Store interface {
 	// ByKey y ByID fallan con ErrNotFound si no hay nada.
 	ByKey(ctx context.Context, environment sunat.Environment, companyID, key string) (Record, error)
 	ByID(ctx context.Context, environment sunat.Environment, companyID, id string) (Record, error)
+	// ByNumber y LastVoid también fallan con ErrNotFound. LastVoid es la última
+	// baja que se pidió de un comprobante, en cualquier estado.
+	ByNumber(ctx context.Context, environment sunat.Environment, companyID string, number cpe.ID) (Record, error)
+	LastVoid(ctx context.Context, environment sunat.Environment, companyID, recordID string) (Record, error)
 	// LastNumber es el mayor número guardado de un tipo y una serie, o cero.
 	LastNumber(ctx context.Context, environment sunat.Environment, ruc string, kind cpe.Type, series string) (int, error)
 	// Claim reserva comprobantes: ningún otro Claim los devuelve hasta que se

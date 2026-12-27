@@ -87,6 +87,32 @@ func (s *Store) ByID(_ context.Context, environment sunat.Environment, companyID
 	})
 }
 
+func (s *Store) ByNumber(_ context.Context, environment sunat.Environment, companyID string, number cpe.ID) (intio.Record, error) {
+	return s.get(func(r *storedRecord) bool {
+		return r.Environment == environment && r.CompanyID == companyID && r.Number == number
+	})
+}
+
+func (s *Store) LastVoid(_ context.Context, environment sunat.Environment, companyID, recordID string) (intio.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var last *storedRecord
+	for _, r := range s.records {
+		if recordID == "" || r.Environment != environment || r.CompanyID != companyID || r.Voids != recordID {
+			continue
+		}
+		if last == nil || cmp.Or(r.CreatedAt.Compare(last.CreatedAt), cmp.Compare(r.ID, last.ID)) > 0 {
+			last = r
+		}
+	}
+	if last == nil {
+		return intio.Record{}, intio.ErrNotFound
+	}
+	record := last.Record
+	record.Lease = ""
+	return record, nil
+}
+
 func (s *Store) LastNumber(_ context.Context, environment sunat.Environment, ruc string, kind cpe.Type, series string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

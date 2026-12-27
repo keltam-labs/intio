@@ -61,7 +61,7 @@ registro, err := motor.Submit(ctx, empresaID, clave, documento) // firma y guard
 err = motor.Run(ctx)                                            // envía, averigua y recupera
 ```
 
-Los tipos están en [`intio.go`](../intio.go) y el motor en [`engine.go`](../engine.go). Además de `Submit` y `Run`: `Void`, `Get`, `Resolve`
+Los tipos están en [`intio.go`](../intio.go) y el motor en [`engine.go`](../engine.go). Además de `Submit` y `Run`: `Void`, `Get`, `Find` (por tipo, serie y número), `LastVoid`, `Resolve`
 (la decisión de una persona sobre un `review`), `Resume`, `Check`, `Health` y `Step`, una sola pasada para quien use un cron.
 
 - **Transacciones:** con `postgres.WithTx`, `Submit` usa la transacción del integrador, para guardar la venta, su número y su documento
