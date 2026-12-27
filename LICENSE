@@ -1,0 +1,97 @@
+Licencia de uso de Intio
+Versión 1.0
+
+Titular: Keltam Technology E.I.R.L.
+Contacto: hello@keltam.com
+
+Intio es software propietario con el código fuente disponible. Puedes usarlo
+gratis, también con fines comerciales, dentro de tus productos. No puedes
+modificarlo ni ofrecerlo como si fuera un producto tuyo. Usar, copiar o
+distribuir Intio implica aceptar estas condiciones.
+
+1. Definiciones
+
+«Intio» es el software publicado por el titular en
+github.com/keltam-labs/intio: su código fuente, sus herramientas y su
+documentación, completos o en parte.
+
+«Tu producto» es una aplicación, servicio o herramienta que usa Intio como
+componente y que aporta una funcionalidad propia, distinta de la de Intio.
+
+«Código de tu proyecto» es el que escribes tú, incluidos los ejemplos que copies
+de la documentación de Intio y el esquema de base de datos que copies a tus
+migraciones.
+
+2. Lo que puedes hacer
+
+El titular te concede una licencia gratuita, mundial y no exclusiva para:
+
+a) usar Intio para desarrollar, probar, compilar y ejecutar tus productos,
+   con fines personales, internos o comerciales;
+b) incorporar Intio sin modificar en tus productos, y venderlos,
+   distribuirlos u ofrecerlos como servicio;
+c) configurar Intio y ampliarlo mediante sus puntos de extensión públicos,
+   como las interfaces Store y Companies, los eventos y la configuración, lo
+   que no se considera una modificación de Intio;
+d) copiar y distribuir el código fuente de Intio sin modificar, junto con
+   esta licencia, cuando haga falta para compilar tus productos o para
+   conservar sus dependencias, por ejemplo en un proxy de módulos, una caché
+   o un directorio vendor.
+
+El código de tu proyecto te pertenece. Puedes modificarlo y distribuirlo sin
+las restricciones de la sección 3.
+
+3. Lo que no puedes hacer
+
+Sin autorización previa y por escrito del titular, no puedes:
+
+a) modificar, adaptar o traducir Intio, ni crear o distribuir obras
+   derivadas de su código, salvo los usos de la sección 2;
+b) vender, distribuir u ofrecer como servicio Intio por sí solo, ni un
+   producto que en lo sustancial sea Intio, con su nombre o con otro;
+c) usar el código de Intio, completo o en parte, para crear una librería,
+   servicio o herramienta que lo sustituya o compita con él;
+d) sublicenciar Intio por separado de tus productos ni aplicarle otra
+   licencia;
+e) quitar o alterar los avisos de autoría y de licencia, o presentar Intio
+   como propio o como respaldado por el titular sin que lo esté.
+
+Quien recibe tu producto puede usarlo con Intio incorporado. Para usar
+Intio por su cuenta, esa persona queda sujeta a esta misma licencia.
+
+Los permisos que las condiciones de una plataforma, como GitHub, exijan
+otorgar a sus usuarios se limitan a lo que esas condiciones requieren.
+
+4. Propiedad intelectual y terceros
+
+El titular conserva todos los derechos sobre Intio que esta licencia no
+concede. Los componentes de terceros se rigen por sus propias licencias.
+
+5. Versiones
+
+Esta licencia se aplica a las versiones de Intio que la incluyen. Una versión
+publicada antes con otra licencia conserva la suya. El titular puede publicar
+versiones futuras con otras condiciones, sin cambiar las de las versiones que
+ya recibiste.
+
+6. Garantías y responsabilidad
+
+Intio se entrega «tal cual», sin garantías de ningún tipo, expresas o
+implícitas, y sin compromiso de soporte ni de actualizaciones. Cumplir las
+obligaciones tributarias, incluidos los plazos y el contenido de cada
+comprobante, corresponde a quien emite. En la medida
+permitida por la ley aplicable, el titular no responde por los daños que
+resulten de usar Intio o de no poder usarlo. Se conservan los derechos y las
+garantías que la ley no permite excluir ni limitar.
+
+7. Terminación
+
+Si incumples esta licencia, los permisos de la sección 2 terminan, salvo que
+corrijas el incumplimiento en los 30 días siguientes a conocerlo. Quienes ya
+recibieron tus productos pueden seguir usándolos.
+
+8. Ley aplicable y jurisdicción
+
+La licencia se rige por las leyes de la República del Perú. Las controversias
+se someten a los tribunales competentes de esa jurisdicción, con sujeción
+a las normas imperativas aplicables.

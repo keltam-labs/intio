@@ -6,6 +6,15 @@ certificado de la empresa, lo envía y lee la constancia (CDR).
 Emite facturas, boletas y notas de crédito y de débito, y se ocupa de lo que pasa cuando SUNAT no responde: cola, reintentos,
 envíos cortados, plazos y bajas. Las guías de remisión están en el [diseño](doc/diseno.md).
 
+```sh
+go get github.com/keltam-labs/intio
+```
+
+Empieza por la [guía](doc/guia.md): emite una factura contra una SUNAT simulada en un minuto y sigue hasta producción.
+
+> **Versión 0.x.** Probada contra el simulador y la beta de SUNAT; todavía no en producción. Una versión menor puede traer cambios
+> incompatibles.
+
 ## El motor
 
 ```go
@@ -115,3 +124,12 @@ INTIO_UBL_XSD=<carpeta xsd de UBL 2.1> go test ./sunat -run TestExternal   # XSD
 INTIO_POSTGRES_URL=postgres://… go test .                                  # motor sobre PostgreSQL
 INTIO_BETA=1 go test ./sunat -run TestBeta                                 # envía a la beta de SUNAT, ~45 s
 ```
+
+## Licencia
+
+Intio es software propietario con el código fuente disponible; no es open source. Lo que permite la [licencia](LICENSE):
+
+- **Sí:** usarlo gratis, también con fines comerciales, dentro de tus productos, y venderlos o distribuirlos.
+- **No:** modificar Intio, ni venderlo u ofrecerlo como un producto que en lo sustancial sea el mismo Intio, con su nombre o con otro.
+
+Contacto: hello@keltam.com. Intio no pertenece a SUNAT ni tiene su respaldo.

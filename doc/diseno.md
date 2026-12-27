@@ -3,8 +3,8 @@
 Intio es una librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT. Arma el XML, lo firma con el
 certificado de cada empresa, lo envía, sigue su resultado y se recupera sola cuando SUNAT no está disponible.
 
-Estado: fases 1 (núcleo), 2 (motor) y 3 (bajas) implementadas; siguen las guías. Módulo: `github.com/keltam-labs/intio`. Repo público, con la «Licencia de uso de Intio» (el texto de la de
-netman, adaptado).
+Estado: facturas, boletas, notas, bajas y motor implementados; siguen las guías. Módulo: `github.com/keltam-labs/intio`, con la
+[Licencia de uso de Intio](../LICENSE).
 
 ## 1. Alcance
 
@@ -42,7 +42,7 @@ y los totales.
 | `intio/cpe` | Los documentos, sus validaciones y sus totales |
 | `intio/sunat` | Núcleo sin estado: XML, firma, ZIP, envío y lectura del CDR, para quien no quiera el motor |
 | `intio/intiotest` | SUNAT simulada y pruebas de contrato para un `Store` propio |
-| `intio/postgres` | `Store` sobre PostgreSQL; módulo aparte, para no imponer el driver |
+| `intio/postgres` | `Store` sobre PostgreSQL, con el driver que elija el integrador |
 | `cmd/intio-sim` | La SUNAT simulada como servidor, para un ambiente UAT |
 
 ## 4. API
@@ -173,7 +173,7 @@ rechazo, observación, credenciales inválidas, número duplicado, ticket en pro
 - Solo HTTPS, salvo el simulador local, y sin seguir redirecciones.
 - El lector del CDR limita tamaño y cantidad de entradas del ZIP y no procesa entidades externas.
 - La bitácora anota operación, código, duración y tamaño; nunca el sobre SOAP.
-- El repositorio no lleva RUC, certificados ni XML reales.
+- El repositorio no lleva certificados ni XML reales. Los RUC de los ejemplos son inventados o el de la propia SUNAT.
 
 ## 10. Eventos
 
@@ -183,13 +183,13 @@ bitácora; el vencimiento del certificado lo devuelve `Check`.
 
 ## 11. Fases
 
-| Fase | Entrega | Hecho cuando | Ejecutor |
-|---|---|---|---|
-| 1. Núcleo | `cpe` y `sunat` para facturas, boletas y notas; firma; CDR; simulador | Los XML pasan los XSD y otra implementación verifica la firma; beta acepta un caso de cada tipo | claude |
-| 2. Motor | Estados, `Run`, plazos, cortacircuitos, eventos, `postgres` | Cada falla de §8 termina en el estado de §5, con dos réplicas y matando el proceso en cada paso | claude |
-| 3. Bajas | RA, RC y `Void` | Probado en beta, si los admite | claude |
-| 4. Guías | 09 y 31 | Simulador y un piloto controlado | claude |
-| 5. Publicación | Licencia, guía, ejemplo, `v0.1.0` | Un proyecto nuevo emite contra el simulador siguiendo solo la guía | claude |
+| Fase | Entrega | Hecho cuando |
+|---|---|---|
+| 1. Núcleo | `cpe` y `sunat` para facturas, boletas y notas; firma; CDR; simulador | Los XML pasan los XSD y otra implementación verifica la firma; beta acepta un caso de cada tipo |
+| 2. Motor | Estados, `Run`, plazos, cortacircuitos, eventos, `postgres` | Cada falla de §8 termina en el estado de §5, con dos réplicas y matando el proceso en cada paso |
+| 3. Bajas | RA, RC y `Void` | Probado en beta, si los admite |
+| 4. Guías | 09 y 31 | Simulador y un piloto controlado |
+| 5. Publicación | Licencia, guía, ejemplo, `v0.1.0` | Un proyecto nuevo emite contra el simulador siguiendo solo la guía |
 
 El piloto de facturación puede empezar al terminar la fase 3.
 
