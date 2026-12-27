@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"time"
 
 	"github.com/keltam-labs/intio/cpe"
 )
@@ -24,6 +25,10 @@ func writeValue(w io.Writer, v reflect.Value) {
 			return
 		}
 		v = v.Elem()
+	}
+	if at, ok := v.Interface().(time.Time); ok {
+		fmt.Fprintf(w, "%q", at.UTC().Format(time.RFC3339))
+		return
 	}
 	if text, ok := v.Interface().(fmt.Stringer); ok {
 		fmt.Fprintf(w, "%q", text.String())

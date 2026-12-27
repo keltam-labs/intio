@@ -11,9 +11,8 @@ const (
 	CreditNote Type = "07"
 	DebitNote  Type = "08"
 
-	// SenderWaybill y CarrierWaybill solo se citan desde una factura o boleta.
-	SenderWaybill  Type = "09"
-	CarrierWaybill Type = "31"
+	SenderWaybill  Type = "09" // guía de remisión del remitente
+	CarrierWaybill Type = "31" // guía de remisión del transportista
 )
 
 // Currency es la moneda, con su código ISO 4217.

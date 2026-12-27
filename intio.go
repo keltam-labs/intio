@@ -22,7 +22,7 @@ type State string
 const (
 	Queued    State = "queued"    // firmado, por enviar
 	Sending   State = "sending"   // un proceso lo está enviando
-	Waiting   State = "waiting"   // SUNAT recibió la baja y dio un ticket
+	Waiting   State = "waiting"   // SUNAT recibió la baja o la guía y dio un ticket
 	Uncertain State = "uncertain" // no se sabe si SUNAT lo registró
 	Accepted  State = "accepted"  // SUNAT lo aceptó, con observaciones o sin ellas
 	Rejected  State = "rejected"  // SUNAT lo rechazó; el número no se reutiliza
@@ -47,9 +47,10 @@ type Record struct {
 	RUC    string
 	Number cpe.ID
 	Digest string
-	QR     string
-	XML    []byte
-	ZIP    []byte
+	// QR es el contenido del código QR. El de una guía llega con su aceptación.
+	QR  string
+	XML []byte
+	ZIP []byte
 
 	State State
 	// Code y Message son los últimos que dio SUNAT, o el motivo del estado.
@@ -61,7 +62,7 @@ type Record struct {
 	// Voided indica que SUNAT aceptó la baja de este comprobante.
 	Voided bool
 	// Voids es el ID del comprobante que esta baja anula; vacío si no es una
-	// baja. Reason es su motivo, y Ticket, el que dio SUNAT.
+	// baja. Reason es su motivo. Ticket es el que dio SUNAT a la baja o guía.
 	Voids, Reason, Ticket string
 
 	// Deadline es el primer instante en que ya no se puede enviar; cero si no
@@ -100,7 +101,8 @@ const (
 
 	DeadlineAtRisk EventType = "deadline.at_risk"
 	// CompanyPaused: SUNAT rechazó las credenciales de la empresa. El motor
-	// vuelve a probar cada hora, o al llamar a Engine.Resume.
+	// vuelve a probar cada hora, o al llamar a Engine.Resume. Las de guías son
+	// aparte: Event.Number.Type dice cuáles fallaron.
 	CompanyPaused EventType = "company.paused"
 )
 
@@ -141,6 +143,8 @@ var (
 	ErrNumberTaken = errors.New("intio: ese número ya se emitió con otra clave")
 	// ErrPastDeadline: la fecha de emisión ya no admite el envío.
 	ErrPastDeadline = errors.New("intio: venció el plazo para enviar un comprobante con esa fecha de emisión")
+	// ErrNoWaybillCredentials: la empresa no tiene ClientID y ClientSecret.
+	ErrNoWaybillCredentials = errors.New("intio: faltan las credenciales de la API de guías")
 	// ErrNotVoidable: solo se da de baja un comprobante aceptado y vigente.
 	ErrNotVoidable = errors.New("intio: solo se da de baja un comprobante aceptado y vigente")
 	// ErrVoidPending: el comprobante ya tiene una baja en curso o aceptada.
@@ -178,21 +182,36 @@ type Store interface {
 	// guarda como Accepted marca a la vez Voided en su comprobante; en ningún
 	// otro caso Save cambia Voided.
 	Save(ctx context.Context, record Record, release bool, events ...Event) error
-	// Pause deja a la empresa fuera de Claim hasta until; cero la reanuda.
-	Pause(ctx context.Context, environment sunat.Environment, companyID string, until time.Time) error
+	// Pause deja fuera de Claim, hasta until, los comprobantes cuya PauseKey sea
+	// key; cero los reanuda.
+	Pause(ctx context.Context, environment sunat.Environment, key string, until time.Time) error
 	// ClaimEvents entrega eventos sin confirmar y los aparta hasta now+lease.
 	ClaimEvents(ctx context.Context, environment sunat.Environment, now time.Time, lease time.Duration, limit int) ([]Event, error)
 	// Acknowledge confirma la entrega de un evento.
 	Acknowledge(ctx context.Context, eventID string) error
 }
 
+// WaybillPause es lo que PauseKey agrega a la empresa para sus guías.
+const WaybillPause = "/guias"
+
+// PauseKey es con qué se pausa un comprobante. Las guías van aparte: usan otras
+// credenciales, y su falla no debe frenar las facturas.
+func PauseKey(companyID string, kind cpe.Type) string {
+	if kind.IsWaybill() {
+		return companyID + WaybillPause
+	}
+	return companyID
+}
+
 // Query elige qué reservar. Siempre excluye lo que otro tiene reservado.
 type Query struct {
 	Environment sunat.Environment
 	States      []State
-	Now         time.Time
-	Lease       time.Duration
-	Limit       int
+	// Types deja solo los de esos tipos; vacío son todos.
+	Types []cpe.Type
+	Now   time.Time
+	Lease time.Duration
+	Limit int
 	// ID, si no está vacío, pide solo ese comprobante de CompanyID, sin mirar
 	// NextAttempt ni las pausas.
 	ID, CompanyID string

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,6 +51,9 @@ type Config struct {
 	BillURL string
 	// ConsultURL reemplaza el servicio de consulta de CDR. Beta no lo tiene.
 	ConsultURL string
+	// WaybillURL y TokenURL reemplazan la API de guías y la que da su token. Van
+	// juntas. En Simulated son la de BillURL; Beta no tiene unas conocidas.
+	WaybillURL, TokenURL string
 	// Transport reemplaza el transporte HTTP.
 	Transport http.RoundTripper
 	// Timeout es el tiempo de cada llamada; cero es 90 segundos.
@@ -59,14 +63,22 @@ type Config struct {
 // Client habla con SUNAT. Se puede usar desde varias goroutines y sirve para
 // todas las empresas.
 type Client struct {
-	environment         Environment
-	billURL, consultURL string
-	http                *http.Client
+	environment          Environment
+	billURL, consultURL  string
+	waybillURL, tokenURL string
+	http                 *http.Client
+
+	tokenMu sync.Mutex
+	tokens  map[tokenKey]token
 }
 
 // NewClient arma un cliente y comprueba que sus direcciones sean del ambiente.
 func NewClient(config Config) (*Client, error) {
-	c := &Client{environment: config.Environment, billURL: config.BillURL, consultURL: config.ConsultURL}
+	c := &Client{environment: config.Environment, billURL: config.BillURL, consultURL: config.ConsultURL,
+		waybillURL: strings.TrimSuffix(config.WaybillURL, "/"), tokenURL: strings.TrimSuffix(config.TokenURL, "/"), tokens: map[tokenKey]token{}}
+	if (c.waybillURL == "") != (c.tokenURL == "") {
+		return nil, errors.New("WaybillURL y TokenURL van juntas")
+	}
 	switch config.Environment {
 	case Simulated:
 		if c.billURL == "" {
@@ -74,6 +86,10 @@ func NewClient(config Config) (*Client, error) {
 		}
 		if c.consultURL == "" {
 			c.consultURL = c.billURL
+		}
+		if c.waybillURL == "" {
+			c.waybillURL = strings.TrimSuffix(c.billURL, "/")
+			c.tokenURL = c.waybillURL
 		}
 	case Beta:
 		if c.billURL == "" {
@@ -86,10 +102,13 @@ func NewClient(config Config) (*Client, error) {
 		if c.billURL == "" {
 			c.billURL = productionBill
 		}
+		if c.waybillURL == "" {
+			c.waybillURL, c.tokenURL = productionWaybill, productionToken
+		}
 	default:
 		return nil, fmt.Errorf("ambiente %q: debe ser simulated, beta o production", config.Environment)
 	}
-	for _, address := range []string{c.billURL, c.consultURL} {
+	for _, address := range []string{c.billURL, c.consultURL, c.waybillURL, c.tokenURL} {
 		if address == "" {
 			continue
 		}
@@ -267,6 +286,9 @@ func decodeCDR(content string, id cpe.ID) (CDR, error) {
 func sameNumber(reference string, id cpe.ID) bool {
 	if id.IsVoid() {
 		reference = strings.TrimPrefix(reference, string(id.Type)+"-")
+	}
+	if parts := strings.Split(reference, "-"); id.Type.IsWaybill() && len(parts) > 2 {
+		reference = strings.Join(parts[len(parts)-2:], "-")
 	}
 	series, number, found := strings.Cut(reference, "-")
 	n, err := strconv.Atoi(number)

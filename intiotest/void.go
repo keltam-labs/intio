@@ -85,19 +85,28 @@ func (s *Simulator) summary(w http.ResponseWriter, call request, fault Fault) {
 			s.put(record)
 		}
 	}
-	number := fmt.Sprintf("SIM-%d", len(s.tickets)+1)
 	pending := 0
 	if fault.Kind == Processing {
 		pending = 2
 	}
-	s.tickets[number] = &ticket{cdr: cdr, pending: pending}
-	s.write(entry{Ticket: number, CDR: cdr})
+	number := s.issue(&ticket{cdr: cdr, pending: pending})
 	s.mu.Unlock()
 
 	if fault.Kind == DropAfter {
 		panic(http.ErrAbortHandler)
 	}
 	respond(w, http.StatusOK, `<ns:sendSummaryResponse xmlns:ns="http://service.sunat.gob.pe"><ticket>`+number+`</ticket></ns:sendSummaryResponse>`)
+}
+
+// ticketPending es el código de un ticket en proceso.
+const ticketPending = "98"
+
+// issue guarda un ticket y devuelve su número. Se llama con mu tomado.
+func (s *Simulator) issue(t *ticket) string {
+	number := fmt.Sprintf("SIM-%d", len(s.tickets)+1)
+	s.tickets[number] = t
+	s.write(entry{Ticket: number, CDR: t.cdr, Code: t.code})
+	return number
 }
 
 func (s *Simulator) ticket(w http.ResponseWriter, call request, fault Fault) {
@@ -108,7 +117,7 @@ func (s *Simulator) ticket(w http.ResponseWriter, call request, fault Fault) {
 		found.pending--
 	}
 	s.mu.Unlock()
-	status := `<statusCode>98</statusCode>`
+	status := `<statusCode>` + ticketPending + `</statusCode>`
 	switch {
 	case fault.Kind == DropAfter:
 		panic(http.ErrAbortHandler)

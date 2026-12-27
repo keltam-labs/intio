@@ -5,7 +5,7 @@ function group(label, folder, pages) {
 export const sidebar = [
 	'docs/quickstart',
 	group('Conceptos', 'conceptos', ['motor', 'eventos', 'recuperacion', 'plazos']),
-	group('Guías', 'guias', ['postgres', 'empresas', 'comprobantes', 'bajas', 'ambientes', 'produccion', 'nucleo']),
+	group('Guías', 'guias', ['postgres', 'empresas', 'comprobantes', 'bajas', 'remision', 'ambientes', 'produccion', 'nucleo']),
 	group('Referencia', 'referencia', ['configuracion', 'estados', 'errores', 'limites', 'licencia']),
 ];
 

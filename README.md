@@ -6,7 +6,7 @@ Librería de Go para emitir comprobantes electrónicos peruanos directamente ant
 certificado de la empresa, lo envía y lee la constancia (CDR).
 
 Emite facturas, boletas y notas de crédito y de débito, y se ocupa de lo que pasa cuando SUNAT no responde: cola, reintentos,
-envíos cortados, plazos y bajas. Las guías de remisión están en el [diseño](doc/diseno.md).
+envíos cortados, plazos y bajas. También emite guías de remisión de remitente y de transportista. El [diseño](doc/diseno.md) explica cada decisión.
 
 ```sh
 go get github.com/keltam-labs/intio

@@ -35,6 +35,7 @@ var testCompany = sync.OnceValues(func() (sunat.Company, error) {
 	return sunat.Company{
 		Issuer:      cpe.Issuer{RUC: testRUC, Name: "EMPRESA DE PRUEBA", Address: "AV. UNO 123"},
 		Certificate: certificate, Key: key, SOLUser: "MODDATOS", SOLPassword: "MODDATOS",
+		ClientID: "cliente", ClientSecret: "secreto",
 	}, err
 })
 

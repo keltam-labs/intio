@@ -14,6 +14,7 @@ type entry struct {
 	Record *Record `json:"record,omitempty"`
 	Ticket string  `json:"ticket,omitempty"`
 	CDR    []byte  `json:"cdr"`
+	Code   int     `json:"code,omitempty"`
 }
 
 // OpenSimulator arma un simulador que recuerda en un archivo lo que registró:
@@ -42,7 +43,7 @@ func OpenSimulator(path string) (*Simulator, error) {
 			e.Record.cdr = e.CDR
 			s.records[e.Record.Name] = *e.Record
 		} else {
-			s.tickets[e.Ticket] = &ticket{cdr: e.CDR}
+			s.tickets[e.Ticket] = &ticket{cdr: e.CDR, code: e.Code}
 		}
 		complete = decoder.InputOffset()
 	}

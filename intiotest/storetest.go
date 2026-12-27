@@ -62,7 +62,7 @@ func TestStore(t *testing.T, open func(*testing.T) intio.Store) {
 		r := claim(t, s, query)[0]
 		r.State, r.Code, r.Message, r.Observations, r.CDR = intio.Accepted, 7, "ñ", []string{"4000 - x", "y"}, []byte{9, 0}
 		r.Deadline, r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates = now.Add(time.Hour), true, true, 3, 2
-		r.Ticket = "t"
+		r.Ticket, r.QR = "t", "otro"
 		r.NextAttempt, r.UpdatedAt = now.Add(2*time.Hour), now.Add(time.Second)
 		if err := s.Save(t.Context(), r, true); err != nil {
 			t.Fatal(err)
@@ -224,6 +224,40 @@ func TestStore(t *testing.T, open func(*testing.T) intio.Store) {
 			t.Fatal(err)
 		}
 		peek(query, "id-3", "id-2", "id-1")
+	})
+
+	t.Run("guías", func(t *testing.T) {
+		s := open(t)
+		waybill := record(2)
+		waybill.Number.Type, waybill.Number.Series = cpe.CarrierWaybill, "V001"
+		insert(t, s, record(1), waybill)
+		peek := func(want ...string) {
+			t.Helper()
+			got := claim(t, s, query)
+			expect(t, got, want...)
+			for _, r := range got {
+				if err := s.Save(t.Context(), r, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		pause := func(kind cpe.Type, until time.Time) {
+			t.Helper()
+			if err := s.Pause(t.Context(), sunat.Simulated, intio.PauseKey("a", kind), until); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pause(cpe.CarrierWaybill, now.Add(time.Minute))
+		peek("id-1")
+		pause(cpe.CarrierWaybill, time.Time{})
+		pause(cpe.Factura, now.Add(time.Minute))
+		peek("id-2")
+		pause(cpe.Factura, time.Time{})
+		q := query
+		q.Types = []cpe.Type{cpe.SenderWaybill, cpe.CarrierWaybill}
+		expect(t, claim(t, s, q), "id-2")
+		q.Types = []cpe.Type{cpe.Factura}
+		expect(t, claim(t, s, q), "id-1")
 	})
 
 	t.Run("bajas", func(t *testing.T) {

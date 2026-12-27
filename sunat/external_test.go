@@ -25,7 +25,7 @@ func TestExternal(t *testing.T) {
 	dir := t.TempDir()
 	byRoot := map[string][]string{}
 	var all []string
-	for i, s := range samples(0) {
+	for i, s := range append(samples(0), waybills()...) {
 		signed, err := sunat.Prepare(s.document, company(t))
 		if err != nil {
 			t.Fatalf("%s: %v", s.name, err)
@@ -34,9 +34,13 @@ func TestExternal(t *testing.T) {
 		if err := os.WriteFile(file, signed.XML, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote"}[string(signed.ID.Type)]
+		root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote", "09": "DespatchAdvice", "31": "DespatchAdvice"}[string(signed.ID.Type)]
 		byRoot[root] = append(byRoot[root], file)
 		all = append(all, file)
+
+		if signed.ID.Type.IsWaybill() {
+			continue
+		}
 
 		// De las bajas solo se contrasta la firma: sus XSD no son los de UBL.
 		void, err := sunat.VoidOf(signed.XML, signed.ID, cpe.DateOf(time.Now()), i+1, "Motivo <de> prueba")

@@ -68,7 +68,7 @@ func (b *breaker) health(name string) Health {
 
 // Health es la salud de un servicio de SUNAT, vista desde este proceso.
 type Health struct {
-	Service   string // «bill» para el envío, «consult» para la consulta de CDR
+	Service   string // «bill» para el envío, «consult» para la consulta de CDR y «waybill» para las guías
 	Available bool
 	Since     time.Time // desde cuándo no está disponible
 	RetryAt   time.Time // cuándo se vuelve a probar

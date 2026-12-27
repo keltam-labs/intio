@@ -229,6 +229,13 @@ func (s *Store) Claim(ctx context.Context, q intio.Query) ([]intio.Record, error
 		"environment = " + arg(string(q.Environment)), "state IN (" + strings.Join(states, ", ") + ")",
 		"(leased_until IS NULL OR leased_until <= " + now + ")",
 	}
+	if len(q.Types) > 0 {
+		types := make([]string, len(q.Types))
+		for i, kind := range q.Types {
+			types[i] = arg(string(kind))
+		}
+		where = append(where, "type IN ("+strings.Join(types, ", ")+")")
+	}
 	switch {
 	case q.ID != "":
 		where = append(where, "id = "+arg(q.ID), "company_id = "+arg(q.CompanyID))
@@ -236,7 +243,8 @@ func (s *Store) Claim(ctx context.Context, q intio.Query) ([]intio.Record, error
 		where = append(where, "deadline <= "+arg(q.DeadlineBefore))
 	default:
 		where = append(where, "next_attempt <= "+now, `NOT EXISTS (SELECT 1 FROM intio_pauses p
-			WHERE p.environment = r.environment AND p.company_id = r.company_id AND p.until > `+now+`)`)
+			WHERE p.environment = r.environment AND p.company_id = r.company_id ||
+				CASE WHEN r.type IN ('`+string(cpe.SenderWaybill)+`', '`+string(cpe.CarrierWaybill)+`') THEN '`+intio.WaybillPause+`' ELSE '' END AND p.until > `+now+`)`)
 	}
 	if q.NotWarned {
 		where = append(where, "NOT at_risk")
@@ -273,11 +281,11 @@ func (s *Store) Save(ctx context.Context, r intio.Record, release bool, events .
 	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE intio_records SET state = $3, code = $4, message = $5, observations = $6, cdr = $7,
-				deadline = $8, at_risk = $9, ambiguous = $10, attempts = $11, duplicates = $12, next_attempt = $13, updated_at = $14, ticket = $16,
+				deadline = $8, at_risk = $9, ambiguous = $10, attempts = $11, duplicates = $12, next_attempt = $13, updated_at = $14, ticket = $16, qr = $17,
 				lease = CASE WHEN $15 THEN NULL ELSE lease END, leased_until = CASE WHEN $15 THEN NULL ELSE leased_until END
 			WHERE id = $1 AND lease = $2`,
 			r.ID, r.Lease, string(r.State), r.Code, r.Message, observations, r.CDR,
-			nullTime(r.Deadline), r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates, r.NextAttempt, r.UpdatedAt, release, r.Ticket)
+			nullTime(r.Deadline), r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates, r.NextAttempt, r.UpdatedAt, release, r.Ticket, r.QR)
 		if err != nil {
 			return fmt.Errorf("intio/postgres: %w", err)
 		}
@@ -307,8 +315,8 @@ func (s *Store) Save(ctx context.Context, r intio.Record, release bool, events .
 	})
 }
 
-func (s *Store) Pause(ctx context.Context, environment sunat.Environment, companyID string, until time.Time) error {
-	query, args := `DELETE FROM intio_pauses WHERE environment = $1 AND company_id = $2`, []any{string(environment), companyID}
+func (s *Store) Pause(ctx context.Context, environment sunat.Environment, key string, until time.Time) error {
+	query, args := `DELETE FROM intio_pauses WHERE environment = $1 AND company_id = $2`, []any{string(environment), key}
 	if !until.IsZero() {
 		query = `INSERT INTO intio_pauses (environment, company_id, until) VALUES ($1, $2, $3)
 			ON CONFLICT (environment, company_id) DO UPDATE SET until = excluded.until`

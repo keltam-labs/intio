@@ -23,6 +23,7 @@ var testCompany = sync.OnceValues(func() (sunat.Company, error) {
 			RUC: testRUC, Name: "EMPRESA DE PRUEBA S.A.C.", TradeName: "Prueba & Cía. <demo>", Address: "AV. LOS ENSAYOS 123", Ubigeo: "150101",
 		},
 		Certificate: certificate, Key: key, SOLUser: "MODDATOS", SOLPassword: "MODDATOS",
+		ClientID: "cliente-1", ClientSecret: "secreto-1",
 	}, err
 })
 
