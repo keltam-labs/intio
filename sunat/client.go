@@ -133,6 +133,12 @@ func checkURL(environment Environment, address string) error {
 // Environment es el ambiente del cliente.
 func (c *Client) Environment() Environment { return c.environment }
 
+// CanConsult dice si el ambiente ofrece la consulta de CDR.
+func (c *Client) CanConsult() bool { return c.consultURL != "" }
+
+// Timeout es el tiempo máximo de cada llamada.
+func (c *Client) Timeout() time.Duration { return c.http.Timeout }
+
 // SendBill envía una factura, boleta o nota y devuelve su CDR, que puede ser de
 // rechazo. Un error es siempre *Error; su Class dice qué se sabe del envío.
 func (c *Client) SendBill(ctx context.Context, company Company, signed Signed) (CDR, error) {

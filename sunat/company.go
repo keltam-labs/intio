@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"software.sslmate.com/src/go-pkcs12"
 
@@ -46,6 +47,18 @@ func LoadPKCS12(data []byte, password string) (crypto.Signer, *x509.Certificate,
 		return nil, nil, errors.New("abrir el certificado: su clave no sirve para firmar")
 	}
 	return signer, certificate, nil
+}
+
+// CheckCertificate comprueba que el certificado y su clave sirvan para firmar en
+// at.
+func (c Company) CheckCertificate(at time.Time) error {
+	if _, err := c.signingKey(); err != nil {
+		return err
+	}
+	if at.Before(c.Certificate.NotBefore) || at.After(c.Certificate.NotAfter) {
+		return fmt.Errorf("el certificado vale del %s al %s", cpe.DateOf(c.Certificate.NotBefore), cpe.DateOf(c.Certificate.NotAfter))
+	}
+	return nil
 }
 
 func (c Company) signingKey() (*rsa.PublicKey, error) {

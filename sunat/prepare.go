@@ -39,11 +39,8 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 	if err := company.Issuer.Validate(); err != nil {
 		return Signed{}, err
 	}
-	if company.Certificate != nil {
-		if at := now(); at.Before(company.Certificate.NotBefore) || at.After(company.Certificate.NotAfter) {
-			return Signed{}, fmt.Errorf("el certificado vale del %s al %s",
-				cpe.DateOf(company.Certificate.NotBefore), cpe.DateOf(company.Certificate.NotAfter))
-		}
+	if err := company.CheckCertificate(now()); err != nil {
+		return Signed{}, err
 	}
 	var (
 		root     *xmlw.Node

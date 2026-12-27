@@ -33,7 +33,8 @@ func ParseDate(s string) (Date, error) {
 	return Date{t.Year(), t.Month(), t.Day()}, nil
 }
 
-func (d Date) midnight() time.Time {
+// Start es el primer instante del día, en Lima.
+func (d Date) Start() time.Time {
 	return time.Date(d.Year, d.Month, d.Day, 0, 0, 0, 0, Lima)
 }
 
@@ -41,13 +42,13 @@ func (d Date) midnight() time.Time {
 func (d Date) IsZero() bool { return d == Date{} }
 
 // Valid dice si la fecha existe en el calendario.
-func (d Date) Valid() bool { return !d.IsZero() && DateOf(d.midnight()) == d }
+func (d Date) Valid() bool { return !d.IsZero() && DateOf(d.Start()) == d }
 
 // After dice si d es posterior a other.
-func (d Date) After(other Date) bool { return d.midnight().After(other.midnight()) }
+func (d Date) After(other Date) bool { return d.Start().After(other.Start()) }
 
 // AddDays suma días de calendario.
-func (d Date) AddDays(n int) Date { return DateOf(d.midnight().AddDate(0, 0, n)) }
+func (d Date) AddDays(n int) Date { return DateOf(d.Start().AddDate(0, 0, n)) }
 
 // String es la fecha como «2027-01-05».
 func (d Date) String() string { return fmt.Sprintf("%04d-%02d-%02d", d.Year, int(d.Month), d.Day) }

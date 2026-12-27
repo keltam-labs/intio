@@ -1,0 +1,32 @@
+package intio
+
+import (
+	"time"
+
+	"github.com/keltam-labs/intio/cpe"
+)
+
+// billDays son los días de calendario para enviar una factura y sus notas,
+// contados desde el siguiente a la emisión (R.S. 097-2012/SUNAT, artículo 12.1).
+const billDays = 3
+
+// deadlineOf es el primer instante en que ya no se puede enviar el documento, en
+// hora de Lima, o cero si no se conoce su plazo.
+func deadlineOf(document cpe.Document) time.Time {
+	var issued cpe.Date
+	switch d := document.(type) {
+	case *cpe.Invoice:
+		if d.Type != cpe.Factura {
+			return time.Time{}
+		}
+		issued = d.IssueDate
+	case *cpe.Note:
+		if d.Affected.Type != cpe.Factura {
+			return time.Time{}
+		}
+		issued = d.IssueDate
+	default:
+		return time.Time{}
+	}
+	return issued.AddDays(billDays + 1).Start()
+}

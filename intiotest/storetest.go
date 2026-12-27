@@ -1,0 +1,292 @@
+package intiotest
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/keltam-labs/intio"
+	"github.com/keltam-labs/intio/cpe"
+	"github.com/keltam-labs/intio/sunat"
+)
+
+// TestStore comprueba que un almacén cumpla lo que el motor necesita. open
+// devuelve uno vacío en cada llamada.
+func TestStore(t *testing.T, open func(*testing.T) intio.Store) {
+	now := time.Date(2027, 1, 5, 12, 0, 0, 0, time.UTC)
+	record := func(n int) intio.Record {
+		return intio.Record{
+			ID: fmt.Sprintf("id-%d", n), Environment: sunat.Simulated, CompanyID: "a", Key: fmt.Sprintf("key-%d", n), Fingerprint: "f",
+			RUC: "20000000001", Number: cpe.ID{Type: cpe.Factura, Series: "F001", Number: n}, Digest: "d", QR: "q",
+			XML: []byte{0, 1}, ZIP: []byte{2, 0xff}, State: intio.Queued, NextAttempt: now, CreatedAt: now, UpdatedAt: now,
+		}
+	}
+	query := intio.Query{Environment: sunat.Simulated, States: []intio.State{intio.Queued}, Now: now, Lease: time.Minute, Limit: 10}
+	insert := func(t *testing.T, s intio.Store, records ...intio.Record) {
+		t.Helper()
+		for _, r := range records {
+			if err := s.Insert(t.Context(), r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	claim := func(t *testing.T, s intio.Store, q intio.Query) []intio.Record {
+		t.Helper()
+		claimed, err := s.Claim(t.Context(), q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return claimed
+	}
+	expect := func(t *testing.T, got []intio.Record, want ...string) {
+		t.Helper()
+		var ids []string
+		for _, r := range got {
+			ids = append(ids, r.ID)
+			if r.Lease == "" {
+				t.Errorf("%s no lleva su reserva", r.ID)
+			}
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("reservados = %v, se esperaba %v", ids, want)
+		}
+	}
+
+	t.Run("guarda todo", func(t *testing.T) {
+		s := open(t)
+		insert(t, s, record(1))
+		r := claim(t, s, query)[0]
+		r.State, r.Code, r.Message, r.Observations, r.CDR = intio.Accepted, 7, "ñ", []string{"4000 - x", "y"}, []byte{9, 0}
+		r.Deadline, r.AtRisk, r.Ambiguous, r.Attempts, r.Duplicates = now.Add(time.Hour), true, true, 3, 2
+		r.NextAttempt, r.UpdatedAt = now.Add(2*time.Hour), now.Add(time.Second)
+		if err := s.Save(t.Context(), r, true); err != nil {
+			t.Fatal(err)
+		}
+		r.Lease = ""
+		byID, err := s.ByID(t.Context(), sunat.Simulated, "a", r.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byKey, err := s.ByKey(t.Context(), sunat.Simulated, "a", r.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		utc := func(r intio.Record) intio.Record {
+			for _, at := range []*time.Time{&r.Deadline, &r.NextAttempt, &r.CreatedAt, &r.UpdatedAt} {
+				*at = at.UTC()
+			}
+			return r
+		}
+		for _, got := range []intio.Record{byID, byKey} {
+			if !reflect.DeepEqual(utc(got), utc(r)) {
+				t.Errorf("leído = %+v\nguardado = %+v", got, r)
+			}
+		}
+	})
+
+	t.Run("no mezcla empresas ni ambientes", func(t *testing.T) {
+		s := open(t)
+		insert(t, s, record(1))
+		if _, err := s.ByID(t.Context(), sunat.Simulated, "b", "id-1"); !errors.Is(err, intio.ErrNotFound) {
+			t.Errorf("otra empresa: %v", err)
+		}
+		if _, err := s.ByKey(t.Context(), sunat.Production, "a", "key-1"); !errors.Is(err, intio.ErrNotFound) {
+			t.Errorf("otro ambiente: %v", err)
+		}
+		other := query
+		other.Environment = sunat.Production
+		expect(t, claim(t, s, other))
+		same := record(1)
+		same.ID, same.Environment = "id-p", sunat.Production
+		insert(t, s, same)
+	})
+
+	t.Run("no repite clave ni número", func(t *testing.T) {
+		s := open(t)
+		insert(t, s, record(1))
+		key := record(1)
+		key.ID = "x"
+		if err := s.Insert(t.Context(), key); !errors.Is(err, intio.ErrKeyTaken) {
+			t.Errorf("misma clave: %v", err)
+		}
+		number := record(1)
+		number.ID, number.Key, number.CompanyID = "x", "x", "b"
+		if err := s.Insert(t.Context(), number); !errors.Is(err, intio.ErrNumberTaken) {
+			t.Errorf("mismo número: %v", err)
+		}
+	})
+
+	t.Run("reserva", func(t *testing.T) {
+		s := open(t)
+		insert(t, s, record(1))
+		first := claim(t, s, query)
+		expect(t, first, "id-1")
+		expect(t, claim(t, s, query))
+		// Guardar sin soltar conserva la reserva.
+		if err := s.Save(t.Context(), first[0], false); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, claim(t, s, query))
+		later := query
+		later.Now = now.Add(time.Minute)
+		second := claim(t, s, later)
+		expect(t, second, "id-1")
+		event := intio.Event{ID: "e", Type: intio.DocumentAccepted, Environment: sunat.Simulated, At: now}
+		if err := s.Save(t.Context(), first[0], true, event); !errors.Is(err, intio.ErrLeaseLost) {
+			t.Errorf("reserva vencida: %v", err)
+		}
+		if events, err := s.ClaimEvents(t.Context(), sunat.Simulated, now, time.Minute, 10); err != nil || len(events) != 0 {
+			t.Errorf("guardó el evento de una reserva perdida: %v, %v", events, err)
+		}
+		if err := s.Save(t.Context(), second[0], true); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(t.Context(), second[0], true); !errors.Is(err, intio.ErrLeaseLost) {
+			t.Errorf("reserva soltada: %v", err)
+		}
+		expect(t, claim(t, s, later), "id-1")
+	})
+
+	t.Run("orden, plazos y pausas", func(t *testing.T) {
+		s := open(t)
+		r := []intio.Record{record(1), record(2), record(3), record(4)}
+		r[0].NextAttempt = now.Add(-3 * time.Minute)
+		r[1].Deadline, r[1].NextAttempt = now.Add(2*time.Hour), now.Add(-time.Minute)
+		r[2].Deadline, r[2].NextAttempt, r[2].AtRisk = now.Add(time.Hour), now.Add(-2*time.Minute), true
+		r[3].Deadline, r[3].NextAttempt, r[3].CompanyID = now.Add(30*time.Minute), now.Add(time.Minute), "b"
+		insert(t, s, r...)
+		peek := func(q intio.Query, want ...string) {
+			t.Helper()
+			got := claim(t, s, q)
+			expect(t, got, want...)
+			for _, r := range got {
+				if err := s.Save(t.Context(), r, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		peek(query, "id-3", "id-2", "id-1")
+		q := query
+		q.OldestFirst, q.Limit = true, 2
+		peek(q, "id-1", "id-3")
+		q = query
+		q.DeadlineBefore = now.Add(time.Hour)
+		peek(q, "id-4", "id-3")
+		q.NotWarned = true
+		peek(q, "id-4")
+		if err := s.Pause(t.Context(), sunat.Simulated, "a", now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		peek(query)
+		q = query
+		q.ID, q.CompanyID = "id-1", "a"
+		peek(q, "id-1")
+		q.CompanyID = "b"
+		peek(q)
+		if err := s.Pause(t.Context(), sunat.Simulated, "a", time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		peek(query, "id-3", "id-2", "id-1")
+	})
+
+	t.Run("eventos", func(t *testing.T) {
+		s := open(t)
+		insert(t, s, record(1))
+		r := claim(t, s, query)[0]
+		event := intio.Event{
+			ID: "e", Type: intio.DocumentRejected, Environment: sunat.Simulated, CompanyID: "a", RecordID: r.ID, Number: r.Number, Code: 5, Message: "m", At: now,
+		}
+		if err := s.Save(t.Context(), r, true, event); err != nil {
+			t.Fatal(err)
+		}
+		take := func(at time.Time) []intio.Event {
+			t.Helper()
+			events, err := s.ClaimEvents(t.Context(), sunat.Simulated, at, time.Minute, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return events
+		}
+		got := take(now)
+		if len(got) != 1 {
+			t.Fatalf("eventos = %v", got)
+		}
+		got[0].At = got[0].At.UTC()
+		if got[0] != event {
+			t.Errorf("evento = %+v", got[0])
+		}
+		if again := take(now); len(again) != 0 {
+			t.Errorf("entrega doble: %v", again)
+		}
+		if again := take(now.Add(time.Minute)); len(again) != 1 {
+			t.Errorf("no repite lo que no se confirmó: %v", again)
+		}
+		if err := s.Acknowledge(t.Context(), "e"); err != nil {
+			t.Fatal(err)
+		}
+		if again := take(now.Add(time.Hour)); len(again) != 0 {
+			t.Errorf("repite lo confirmado: %v", again)
+		}
+	})
+
+	t.Run("concurrencia", func(t *testing.T) {
+		s := open(t)
+		const total = 60
+		var wait sync.WaitGroup
+		var mu sync.Mutex
+		inserted, seen := 0, map[string]int{}
+		// Dos veces cada clave a la vez: solo una entra.
+		for i := range 2 * total {
+			wait.Go(func() {
+				r := record(i/2 + 1)
+				r.ID = fmt.Sprintf("id-%d", i)
+				err := s.Insert(t.Context(), r)
+				if err != nil && !errors.Is(err, intio.ErrKeyTaken) {
+					t.Error(err)
+				}
+				if err == nil {
+					mu.Lock()
+					inserted++
+					mu.Unlock()
+				}
+			})
+		}
+		wait.Wait()
+		for range 8 {
+			wait.Go(func() {
+				q := query
+				q.Limit = 3
+				for {
+					claimed, err := s.Claim(t.Context(), q)
+					if err != nil {
+						t.Error(err)
+					}
+					if len(claimed) == 0 {
+						return
+					}
+					mu.Lock()
+					for _, r := range claimed {
+						seen[r.ID]++
+					}
+					mu.Unlock()
+				}
+			})
+		}
+		wait.Wait()
+		for id, times := range seen {
+			if times != 1 {
+				t.Errorf("%s se reservó %d veces", id, times)
+			}
+		}
+		// Lo que quedó saltado por la carrera sigue disponible.
+		rest := query
+		rest.Limit = total
+		if inserted != total || len(seen)+len(claim(t, s, rest)) != total {
+			t.Errorf("insertados = %d, reservados = %d", inserted, len(seen))
+		}
+	})
+}

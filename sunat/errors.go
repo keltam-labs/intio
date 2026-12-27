@@ -44,6 +44,20 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Cause }
 
+// Unavailable dice si la falla es del servicio y no del comprobante: sin
+// conexión, sin respuesta o con un código de sistema de SUNAT. Sirve para dejar
+// de insistir mientras dure.
+func (e *Error) Unavailable() bool {
+	switch {
+	case e.Class == NotSent:
+		return true
+	case e.Class != Unknown:
+		return false
+	default:
+		return e.Code == 0 || e.Code == 100 || e.Code == 109 || e.Code >= 130 && e.Code <= 138
+	}
+}
+
 // ClassOf clasifica el error de un envío. Ante la duda es Unknown; sin error, es
 // vacía.
 func ClassOf(err error) Class {

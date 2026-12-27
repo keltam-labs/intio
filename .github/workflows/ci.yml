@@ -12,6 +12,13 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: intio
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -20,6 +27,8 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race ./...
+        env:
+          INTIO_POSTGRES_URL: postgres://postgres:intio@localhost:5432/postgres?sslmode=disable
 
   external:
     runs-on: ubuntu-latest

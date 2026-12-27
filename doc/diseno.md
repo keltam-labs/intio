@@ -3,7 +3,7 @@
 Intio es una librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT. Arma el XML, lo firma con el
 certificado de cada empresa, lo envía, sigue su resultado y se recupera sola cuando SUNAT no está disponible.
 
-Estado: fase 1 (núcleo) implementada; el motor es la fase 2. Módulo: `github.com/keltam-labs/intio`. Repo público, con la «Licencia de uso de Intio» (el texto de la de
+Estado: fases 1 (núcleo) y 2 (motor) implementadas; siguen las bajas. Módulo: `github.com/keltam-labs/intio`. Repo público, con la «Licencia de uso de Intio» (el texto de la de
 netman, adaptado).
 
 ## 1. Alcance
@@ -48,122 +48,29 @@ y los totales.
 ## 4. API
 
 ```go
-package intio
+cliente, err := sunat.NewClient(sunat.Config{Environment: sunat.Production})
 
-import (
-	"context"
-	"crypto"
-	"crypto/x509"
-	"time"
-)
+motor, err := intio.New(intio.Config{
+	Client:    cliente,             // decide el ambiente: un motor tiene uno solo
+	Companies: empresas,            // entrega certificado y credenciales cuando hacen falta
+	Store:     postgres.New(db),
+	OnEvent:   alRecibirUnEvento,   // al menos una vez; Event.ID permite descartar repetidos
+})
 
-type Environment string
-
-const (
-	Simulated  Environment = "simulated"
-	Beta       Environment = "beta"
-	Production Environment = "production"
-)
-
-// Config tiene un solo ambiente. No hay valor por omisión: vacío es un error.
-type Config struct {
-	Environment Environment
-	Issuers     Issuers
-	Store       Store
-	// Endpoints reemplaza las direcciones del ambiente. Es obligatorio en Simulated.
-	Endpoints Endpoints
-	// OnEvent recibe cada evento al menos una vez; Event.ID permite descartar repetidos.
-	OnEvent func(context.Context, Event) error
-}
-
-type Endpoints struct{ Bill, Consult, WaybillAuth, WaybillAPI string }
-
-// Issuers entrega los datos de una empresa cuando hacen falta. Intio no los guarda.
-type Issuers interface {
-	Issuer(ctx context.Context, id string) (Issuer, error)
-}
-
-type Issuer struct {
-	RUC, Name, Address, Ubigeo string
-	Certificate                *x509.Certificate
-	Key                        crypto.Signer // un .p12 abierto, un KMS o un HSM
-	SOLUser, SOLPassword       string
-	WaybillClientID            string
-	WaybillClientSecret        string
-}
-
-// Document es cpe.Document: *cpe.Invoice (factura o boleta), *cpe.Note (nota de crédito o de débito) y, en la fase 4, las guías.
-type Document interface{ Validate() error }
-
-type State string
-
-const (
-	Queued    State = "queued"    // firmado, por enviar
-	Sending   State = "sending"   // un proceso lo está enviando
-	Waiting   State = "waiting"   // SUNAT dio un ticket
-	Uncertain State = "uncertain" // no se sabe si SUNAT lo recibió
-	Accepted  State = "accepted"  // CDR aceptado, con o sin observaciones
-	Rejected  State = "rejected"  // rechazo explícito
-	Expired   State = "expired"   // venció el plazo sin enviarse
-	Review    State = "review"    // necesita a una persona
-)
-
-type Record struct {
-	ID, IssuerID, Key, Number string
-	Environment               Environment
-	State                     State
-	Voided                    bool
-	Code, Message             string
-	Observations              []string
-	Digest, QR, Ticket        string
-	SignedXML, CDR            []byte
-	Deadline                  time.Time // cero si no tiene plazo
-	NextAttempt               time.Time
-	Attempts                  int
-}
-
-type Event struct {
-	ID     string
-	Type   string
-	Record Record
-}
-
-type Engine interface {
-	// Submit es idempotente por empresa y clave. La misma clave con otro contenido es un error.
-	Submit(ctx context.Context, issuerID, key string, doc Document) (Record, error)
-	// Void elige comunicación de baja o resumen diario según el documento.
-	Void(ctx context.Context, issuerID, key, recordID, reason string) (Record, error)
-	Get(ctx context.Context, issuerID, recordID string) (Record, error)
-	// Resolve cierra un documento en Review con la decisión de una persona.
-	Resolve(ctx context.Context, issuerID, recordID string, to State, note string) (Record, error)
-	// Check prueba el certificado y las credenciales de una empresa sin emitir.
-	Check(ctx context.Context, issuerID string) error
-	// Run envía, consulta y recupera hasta que ctx termina. Admite varias réplicas.
-	Run(ctx context.Context) error
-}
-
-// Store guarda los documentos. Claim entrega cada uno a un solo proceso hasta que vence su reserva.
-type Store interface {
-	Insert(ctx context.Context, r Record) (saved Record, created bool, err error)
-	Find(ctx context.Context, issuerID, recordID string) (Record, error)
-	Claim(ctx context.Context, env Environment, now time.Time, lease time.Duration, limit int) ([]Claimed, error)
-	// Save guarda el cambio y sus eventos juntos, y falla si la reserva ya no es vigente.
-	Save(ctx context.Context, c Claimed, events []Event) error
-	PendingEvents(ctx context.Context, env Environment, limit int) ([]Event, error)
-	Delivered(ctx context.Context, eventID string) error
-}
-
-type Claimed struct {
-	Record Record
-	Lease  string
-}
+registro, err := motor.Submit(ctx, empresaID, clave, documento) // firma y guarda; no llama a SUNAT
+err = motor.Run(ctx)                                            // envía, averigua y recupera
 ```
 
-- **Transacciones:** `intio/postgres` puede usar la transacción del integrador, para guardar la venta, su número y su documento
+Los tipos están en [`intio.go`](../intio.go) y el motor en [`engine.go`](../engine.go). Además de `Submit` y `Run`: `Get`, `Resolve`
+(la decisión de una persona sobre un `review`), `Resume`, `Check`, `Health` y `Step`, una sola pasada para quien use un cron.
+`Void` llega en la fase 3.
+
+- **Transacciones:** con `postgres.WithTx`, `Submit` usa la transacción del integrador, para guardar la venta, su número y su documento
   juntos. `Submit` no hace llamadas a SUNAT, así que esa transacción es corta.
 - **Totales:** Intio los calcula desde las líneas con decimales exactos. El integrador puede pasar el total que espera; si no
   coincide, `Submit` falla antes de firmar.
-- **Unicidad:** ambiente, RUC, tipo, serie y número no se repiten, aunque cambie la clave.
+- **Unicidad:** ambiente, RUC, tipo, serie y número no se repiten, aunque cambie la clave. Vale también para un `expired`: se emite
+  de nuevo con otro número.
 
 ## 5. Estados y recuperación
 
@@ -183,7 +90,7 @@ queued ─► expired
 | La conexión nunca se abrió (DNS, conexión rechazada) | `queued`: es seguro reenviar |
 | Timeout o corte después de escribir, HTTP 5xx, código desconocido | `uncertain` |
 | El proceso murió en `sending` | Al vencer la reserva, `uncertain` |
-| Usuario, clave o perfil incorrectos | `queued`, con la empresa en pausa hasta que `Check` pase |
+| Usuario, clave o perfil incorrectos | `queued`, con la empresa en pausa una hora o hasta `Resume` |
 | Fault 1033 (número ya registrado) tras un envío incierto | `uncertain`: se busca su CDR |
 | Fault 1033 en el primer envío | `review`: ese número lo usó otro sistema |
 
@@ -202,14 +109,15 @@ queued ─► expired
 - **Reintentos:** espera creciente con variación al azar, de 30 segundos a 15 minutos.
 - **Cortacircuitos:** uno por servicio (facturas, consulta, guías). Tras varias fallas de infraestructura seguidas deja de enviar
   y prueba con un solo documento cada cierto tiempo. Los errores de credenciales no cuentan.
-- **Al volver:** sale primero lo que vence antes, con un tope de envíos simultáneos por empresa.
+- **Al volver:** sale primero lo que vence antes. No hay todavía un tope por empresa: una con mucha cola puede demorar a las demás.
 - **Ritmo:** los envíos se espacian. En beta, una ráfaga sin pausas recibe HTTP 401 en más de la mitad de los envíos; con 3
   segundos entre uno y otro, ninguno. Ese 401 no es una falla de credenciales. El ritmo de producción se mide en el piloto.
-- **Ventanas de mantenimiento:** opcionales. Intio no asume horarios de SUNAT; el cortacircuitos detecta la caída.
+  `Config.Pace` lo ajusta: por omisión son 3 segundos por proceso, unos 1200 envíos por hora.
+- **Ventanas de mantenimiento:** no se configuran. Intio no asume horarios de SUNAT; el cortacircuitos detecta la caída.
 
 ### Plazos
 
-Se cuentan en hora de Lima y viven en una tabla con fecha de vigencia.
+Se cuentan en hora de Lima.
 
 | Envío | Plazo | Fuente |
 |---|---|---|
@@ -222,7 +130,8 @@ Se cuentan en hora de Lima y viven en una tabla con fecha de vigencia.
 Los artículos son los de la R.S. 097-2012 según la modifica la R.S. 000048-2026, vigente desde el 1 de enero de 2027. Ejemplo:
 una factura del 5 de enero se puede enviar hasta el 8 de enero inclusive.
 
-Un documento en `queued` que vence pasa a `expired` y no se envía. Uno en `uncertain` se sigue consultando, pero ya no se reenvía.
+Un documento en `queued` que vence pasa a `expired` y no se envía. Uno en `uncertain` se sigue consultando
+24 horas más, sin reenviarlo; si no aparece su constancia, pasa a `review`.
 Antes de vencer se avisa con `deadline.at_risk`.
 
 ## 7. Bajas
@@ -264,8 +173,9 @@ rechazo, observación, credenciales inválidas, número duplicado, ticket en pro
 
 ## 10. Eventos
 
-`document.accepted`, `document.rejected`, `document.uncertain`, `document.expired`, `document.review`, `document.voided`,
-`deadline.at_risk`, `issuer.paused`, `issuer.resumed`, `certificate.expiring`, `service.down`, `service.up`.
+`document.accepted`, `document.rejected`, `document.uncertain`, `document.expired`, `document.review`, `deadline.at_risk` y
+`company.paused`. Se guardan en la misma transacción que el cambio que avisan. La caída de un servicio se ve en `Health` y en la
+bitácora; el vencimiento del certificado lo devuelve `Check`.
 
 ## 11. Fases
 

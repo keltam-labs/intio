@@ -3,10 +3,51 @@
 Librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT: arma el XML UBL 2.1, lo firma con el
 certificado de la empresa, lo envía y lee la constancia (CDR).
 
-Emite facturas, boletas y notas de crédito y de débito. El motor con cola, reintentos y plazos, las bajas y las guías de remisión
-están en el [diseño](doc/diseno.md).
+Emite facturas, boletas y notas de crédito y de débito, y se ocupa de lo que pasa cuando SUNAT no responde: cola, reintentos,
+envíos cortados y plazos. Las bajas y las guías de remisión están en el [diseño](doc/diseno.md).
 
-## Uso
+## El motor
+
+```go
+cliente, err := sunat.NewClient(sunat.Config{Environment: sunat.Production})
+
+almacen := postgres.New(db) // *sql.DB, con el driver que ya uses
+err = almacen.Migrate(ctx)  // o copia postgres.Schema a tus migraciones
+
+motor, err := intio.New(intio.Config{
+	Client: cliente,
+	Store:  almacen,
+	Companies: intio.CompaniesFunc(func(ctx context.Context, id string) (sunat.Company, error) {
+		return leerEmpresa(ctx, id) // certificado y clave SOL; Intio no los guarda
+	}),
+	OnEvent: func(ctx context.Context, e intio.Event) error {
+		return actualizarVenta(ctx, e) // puede repetirse, con el mismo e.ID
+	},
+})
+
+go motor.Run(ctx) // en uno o varios procesos
+
+registro, err := motor.Submit(ctx, "empresa-1", "venta-981", factura)
+```
+
+`Submit` valida, firma y guarda; no espera a SUNAT. Repetirlo con la misma clave devuelve el mismo comprobante. Para guardar la
+venta y su comprobante juntos, pásale `postgres.WithTx(ctx, tx)`.
+
+| Estado | Significa |
+|---|---|
+| `queued`, `sending` | Por enviar |
+| `uncertain` | Salió y no se sabe si llegó; el motor lo averigua |
+| `accepted` | Aceptado; `CDR` y `Observations` tienen la respuesta |
+| `rejected` | Rechazado: se corrige y se emite con otro número |
+| `expired` | Venció el plazo sin que SUNAT lo recibiera |
+| `review` | Lo decide una persona, con `Resolve` |
+
+`registro.QR` y `registro.Digest` sirven para la representación impresa desde el primer momento.
+
+**Ritmo.** SUNAT rechaza ráfagas, así que cada proceso llama como máximo cada 3 segundos: unos 1200 comprobantes por hora.
+`Config.Pace` lo cambia.
+
+## Sin motor
 
 ```go
 key, certificate, err := sunat.LoadPKCS12(p12, clave)
@@ -60,5 +101,6 @@ En pruebas de Go, `intiotest.NewServer()` levanta el mismo simulador.
 ```sh
 gofmt -l . && go vet ./... && go test ./...
 INTIO_UBL_XSD=<carpeta xsd de UBL 2.1> go test ./sunat -run TestExternal   # XSD oficiales y firma con el JDK
+INTIO_POSTGRES_URL=postgres://… go test .                                  # motor sobre PostgreSQL
 INTIO_BETA=1 go test ./sunat -run TestBeta                                 # envía a la beta de SUNAT, ~45 s
 ```
