@@ -114,6 +114,9 @@ go run ./cmd/intio-sim -addr 127.0.0.1:8090
 curl -d '{"kind":"drop_after"}' http://127.0.0.1:8090/_sim/faults   # el próximo envío se registra y se corta
 ```
 
+Olvida todo al terminar; con `-data sim.jsonl` recuerda lo registrado. La imagen `ghcr.io/keltam-labs/intio-sim` lo trae listo para un
+ambiente de pruebas: escucha en el puerto 8090 y no debe quedar expuesto a internet, porque su control no pide clave.
+
 En pruebas de Go, `intiotest.NewServer()` levanta el mismo simulador.
 
 ## Desarrollo
