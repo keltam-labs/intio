@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  external:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+      - run: |
+          curl -fsSL -o ubl.zip https://docs.oasis-open.org/ubl/os-UBL-2.1/UBL-2.1.zip
+          unzip -q ubl.zip 'xsd/*' -d "$RUNNER_TEMP/ubl"
+      - run: go test ./sunat -run TestExternal -v
+        env:
+          INTIO_UBL_XSD: ${{ runner.temp }}/ubl/xsd

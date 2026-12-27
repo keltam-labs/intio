@@ -1,0 +1,8 @@
+.DS_Store
+/intio-sim
+*.test
+*.out
+coverage.*
+*.p12
+*.pfx
+*.pem
