@@ -73,6 +73,38 @@ func TestWaybillEveryFault(t *testing.T) {
 	}
 }
 
+// Un ticket en proceso no es una falla: se vuelve a preguntar pronto, y más
+// espaciado solo si SUNAT tarda.
+func TestProcessingTicketIsAskedSoon(t *testing.T) {
+	w := newWorld(t)
+	e := w.engine(nil)
+	record, err := e.Submit(t.Context(), "a", "guia-1", waybill(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.sunat.Next(intiotest.Fault{Kind: intiotest.Processing})
+	step(t, e)
+	for range 2 {
+		w.advance(11 * time.Second)
+		step(t, e)
+		if got := get(t, e, record.ID); got.State != intio.Waiting || got.Attempts != 0 {
+			t.Fatalf("en proceso = %s, intentos %d", got.State, got.Attempts)
+		}
+	}
+	w.advance(11 * time.Second)
+	step(t, e)
+	if got := get(t, e, record.ID); got.State != intio.Accepted {
+		t.Errorf("a los 33 s sigue %s", got.State)
+	}
+	for age, want := range map[time.Duration]time.Duration{
+		0: 10 * time.Second, time.Minute: 10 * time.Second, 6 * time.Minute: time.Minute, 24 * time.Hour: 5 * time.Minute,
+	} {
+		if got := intio.PollWait(age); got != want {
+			t.Errorf("espera a los %s = %s, se esperaba %s", age, got, want)
+		}
+	}
+}
+
 // Las credenciales de guías y las de facturas son distintas: una falla no frena
 // lo otro.
 func TestWaybillPauseIsApart(t *testing.T) {

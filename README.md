@@ -49,7 +49,7 @@ venta y su comprobante juntos, pásale `postgres.WithTx(ctx, tx)`.
 | Estado | Significa |
 |---|---|
 | `queued`, `sending` | Por enviar |
-| `waiting` | Solo en una baja: SUNAT la está procesando |
+| `waiting` | Solo en una baja o una guía: SUNAT la está procesando y el motor vuelve a preguntar solo |
 | `uncertain` | Salió y no se sabe si llegó; el motor lo averigua |
 | `accepted` | Aceptado; `CDR` y `Observations` tienen la respuesta |
 | `rejected` | Rechazado: se corrige y se emite con otro número |

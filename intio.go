@@ -72,8 +72,9 @@ type Record struct {
 	AtRisk bool
 	// Ambiguous indica que algún envío quedó sin respuesta.
 	Ambiguous bool
-	// Attempts cuenta las llamadas a SUNAT; Duplicates, las veces que respondió
-	// que el número ya existe.
+	// Attempts cuenta las llamadas a SUNAT, y vuelve a cero cuando responde que
+	// sigue procesando el ticket; Duplicates, las veces que respondió que el
+	// número ya existe.
 	Attempts, Duplicates int
 	NextAttempt          time.Time
 	CreatedAt, UpdatedAt time.Time
