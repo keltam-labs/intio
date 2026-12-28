@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func TestExternal(t *testing.T) {
 	dir := t.TempDir()
 	byRoot := map[string][]string{}
 	var all []string
-	for i, s := range append(samples(0), waybills()...) {
+	for i, s := range slices.Concat(samples(0), waybills(), withholdings(0)) {
 		signed, err := sunat.Prepare(s.document, company(t))
 		if err != nil {
 			t.Fatalf("%s: %v", s.name, err)
@@ -35,7 +36,9 @@ func TestExternal(t *testing.T) {
 			t.Fatal(err)
 		}
 		root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote", "09": "DespatchAdvice", "31": "DespatchAdvice"}[string(signed.ID.Type)]
-		byRoot[root] = append(byRoot[root], file)
+		if root != "" { // el de retenciones y percepciones no es de UBL
+			byRoot[root] = append(byRoot[root], file)
+		}
 		all = append(all, file)
 
 		if signed.ID.Type.IsWaybill() {
@@ -80,12 +83,12 @@ func TestBeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, s := range samples(int(time.Now().Unix() % 10_000_000)) {
-		if i > 0 {
+	base := int(time.Now().Unix() % 10_000_000)
+	voids := map[cpe.Type]*cpe.Void{}
+	for _, s := range slices.Concat(samples(base), withholdings(base)) {
+		t.Run(s.name, func(t *testing.T) {
 			// Sin pausa, beta responde HTTP 401 a parte de los envíos.
 			time.Sleep(3 * time.Second)
-		}
-		t.Run(s.name, func(t *testing.T) {
 			signed, err := sunat.Prepare(s.document, company(t))
 			if err != nil {
 				t.Fatal(err)
@@ -97,7 +100,46 @@ func TestBeta(t *testing.T) {
 			t.Logf("%s: %d %s %q", signed.Name(), cdr.Code, cdr.Description, cdr.Observations)
 			if !cdr.Accepted() {
 				t.Errorf("rechazado; CDR %.60s…", base64.StdEncoding.EncodeToString(cdr.Raw))
+				return
 			}
+			void, err := sunat.VoidOf(signed.XML, signed.ID, cpe.DateOf(time.Now()), 1+base%90_000, "PRUEBA")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if group := voids[void.Type]; group != nil {
+				group.Items = append(group.Items, void.Items...)
+			} else {
+				voids[void.Type] = void
+			}
+		})
+	}
+	// Al final se da de baja todo lo aceptado, con un envío por servicio.
+	for kind, void := range voids {
+		t.Run("baja "+string(kind), func(t *testing.T) {
+			signed, err := sunat.Prepare(void, company(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(3 * time.Second)
+			ticket, err := client.SendSummary(t.Context(), company(t), signed)
+			if err != nil {
+				t.Fatalf("clase %s: %v", sunat.ClassOf(err), err)
+			}
+			for range 20 {
+				time.Sleep(3 * time.Second)
+				cdr, err := client.GetStatus(t.Context(), company(t), ticket, signed.ID)
+				if err != nil {
+					t.Fatalf("clase %s: %v", sunat.ClassOf(err), err)
+				}
+				if cdr != nil {
+					t.Logf("%s: %d comprobantes: %d %s %q", signed.Name(), len(void.Items), cdr.Code, cdr.Description, cdr.Observations)
+					if !cdr.Accepted() {
+						t.Error("rechazada")
+					}
+					return
+				}
+			}
+			t.Error("sigue en proceso")
 		})
 	}
 }

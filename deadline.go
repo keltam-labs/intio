@@ -20,16 +20,19 @@ func deadlineOf(document cpe.Document) time.Time {
 	var issued cpe.Date
 	switch d := document.(type) {
 	case *cpe.Invoice:
-		if d.Type != cpe.Factura {
+		if d.Type != cpe.Factura || d.Contingency() {
 			return time.Time{}
 		}
 		issued = d.IssueDate
 	case *cpe.Note:
-		if d.Affected.Type != cpe.Factura {
+		if d.Affected.Type != cpe.Factura || d.Contingency() {
 			return time.Time{}
 		}
 		issued = d.IssueDate
 	case *cpe.Void:
+		if d.Type == cpe.Reversal {
+			return time.Time{}
+		}
 		return d.ReferenceDate.AddDays(voidDays + 1).Start()
 	default:
 		return time.Time{}

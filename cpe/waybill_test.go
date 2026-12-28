@@ -56,7 +56,16 @@ func TestWaybillValidation(t *testing.T) {
 		{"EmptyVehicleReturn", carrier, func(w *cpe.Waybill) { w.EmptyVehicleReturn, w.EmptyPackagingReturn = true, true }},
 		{"Type", carrier, func(w *cpe.Waybill) { w.Reason = cpe.Sale }},
 		{"Type", sender, func(w *cpe.Waybill) { w.MTC = "1" }},
-		{"Reason", sender, func(w *cpe.Waybill) { w.Reason = "08" }},
+		{"Reason", sender, func(w *cpe.Waybill) { w.Reason = "10" }},
+		{"Related", sender, func(w *cpe.Waybill) { w.Reason = cpe.Import }},
+		{"Items[0].Customs", sender, func(w *cpe.Waybill) {
+			w.Reason = cpe.Import
+			w.Related = []cpe.Related{{Reference: cpe.Reference{Type: cpe.CustomsDeclaration, Number: "118-2026-10-123456"}}}
+		}},
+		{"Related[0].Type", sender, func(w *cpe.Waybill) { w.Related = []cpe.Related{{Reference: cpe.Reference{Type: "69", Number: "1"}}} }},
+		{"Vehicles[0].Card", carrier, func(w *cpe.Waybill) { w.Vehicles[0].Card = "abc" }},
+		{"PaidBySubcontractor", carrier, func(w *cpe.Waybill) { w.PaidBySubcontractor = true }},
+		{"Authorization.Entity", sender, func(w *cpe.Waybill) { w.Authorization = &cpe.Authorization{Number: "1"} }},
 		{"ReasonText", sender, func(w *cpe.Waybill) { w.Reason = cpe.OtherReason }},
 		{"Transport", sender, func(w *cpe.Waybill) { w.Transport = "" }},
 		{"Carrier", sender, func(w *cpe.Waybill) { w.Transport, w.Vehicles, w.Drivers = cpe.PublicTransport, nil, nil }},

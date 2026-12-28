@@ -55,6 +55,98 @@ func TestTotals(t *testing.T) {
 	}
 }
 
+func TestSpecialTotals(t *testing.T) {
+	service := Line{Description: "Servicio", Quantity: dec("1"), UnitValue: dec("1000"), Affectation: Taxed}
+	with := func(change func(*Line)) *Invoice {
+		line := service
+		change(&line)
+		return invoice(line)
+	}
+	and := func(change func(*Invoice)) *Invoice {
+		i := invoice(service)
+		change(i)
+		return i
+	}
+	prepaid := func(amount string) *Invoice {
+		return and(func(i *Invoice) {
+			i.Prepayments = []Prepayment{{Document: ID{Factura, "F001", 9}, Amount: dec(amount), Affectation: Taxed}}
+		})
+	}
+	for _, test := range []struct {
+		name    string
+		invoice *Invoice
+		get     func(Totals) decimal.Decimal
+		want    string
+		total   string
+	}{
+		{"descuento global", and(func(i *Invoice) { i.Discount = dec("100") }), func(t Totals) decimal.Decimal { return t.IGV }, "162", "1062"},
+		{"descuento final y cargo", and(func(i *Invoice) { i.FinalDiscount, i.Charge = dec("10"), dec("5.5") }), func(t Totals) decimal.Decimal { return t.IGV }, "180", "1175.5"},
+		{"anticipo", prepaid("236"), func(t Totals) decimal.Decimal { return t.IGV }, "144", "944"},
+		{"anticipo total", prepaid("1180"), func(t Totals) decimal.Decimal { return t.IGV }, "0", "0"},
+		{"percepción", and(func(i *Invoice) { i.Perception = &Perception{Regime: InternalSalePerception} }), func(t Totals) decimal.Decimal { return t.Perception }, "23.6", "1180"},
+		{"retención", and(func(i *Invoice) { i.RetentionRate = dec("3") }), func(t Totals) decimal.Decimal { return t.Retention }, "35.4", "1180"},
+		{"ISC al valor", with(func(l *Line) { l.ISC = &ISC{System: ISCByValue, Rate: dec("20")} }), func(t Totals) decimal.Decimal { return t.ISC }, "200", "1416"},
+		{"ISC fijo", with(func(l *Line) {
+			l.Quantity, l.UnitValue, l.ISC = dec("10"), dec("100"), &ISC{System: ISCFixed, Amount: dec("2.5")}
+		}), func(t Totals) decimal.Decimal { return t.ISC }, "25", "1209.5"},
+		{"ISC al público", with(func(l *Line) {
+			l.UnitValue, l.ISC = dec("20"), &ISC{System: ISCByRetailPrice, Rate: dec("27.8"), RetailBase: dec("40")}
+		}), func(t Totals) decimal.Decimal { return t.ISC }, "11.12", "36.72"},
+		{"bolsas", with(func(l *Line) { l.Quantity, l.UnitValue, l.BagTax = dec("10"), dec("100"), dec("0.5") }), func(t Totals) decimal.Decimal { return t.ICBPER }, "5", "1185"},
+		{"IVAP", with(func(l *Line) { l.Affectation = IVAP }), func(t Totals) decimal.Decimal { return t.IVAP }, "40", "1040"},
+	} {
+		totals, err := test.invoice.Calculate()
+		if err != nil {
+			t.Errorf("%s: %v", test.name, err)
+		} else if !test.get(totals).Equal(dec(test.want)) || !totals.Total.Equal(dec(test.total)) {
+			t.Errorf("%s: %s de %s, se esperaba %s de %s", test.name, test.get(totals), totals.Total, test.want, test.total)
+		}
+	}
+	if _, err := prepaid("1180.01").Calculate(); err == nil {
+		t.Error("acepta un anticipo mayor que la venta")
+	}
+}
+
+func TestWithholding(t *testing.T) {
+	day := NewDate(2027, 1, 5)
+	base := func(kind Type, series, regime string) *Withholding {
+		pay := func(currency Currency, amount, rate string) WithheldDocument {
+			return WithheldDocument{Reference: Reference{Factura, "F001-1"}, IssueDate: day, Currency: currency, Total: dec("5000"), Payment: dec(amount), PaymentDate: day, ExchangeRate: dec(rate)}
+		}
+		return &Withholding{
+			Type: kind, Series: series, Number: 1, IssueDate: day, Regime: regime,
+			Party:     Customer{Identity: RUC, Number: "20000000001", Name: "PROVEEDOR"},
+			Documents: []WithheldDocument{pay(PEN, "1000", "0"), pay(USD, "100", "3.755")},
+		}
+	}
+	retention, err := base(RetentionVoucher, "R001", RetentionThree).Calculate()
+	if err != nil || retention.Retention.String() != "41.27" || retention.Total.String() != "1334.23" {
+		t.Errorf("retención = %s de %s, %v", retention.Retention, retention.Total, err)
+	}
+	perception, err := base(PerceptionVoucher, "P001", string(FuelPerception)).Calculate()
+	if err != nil || perception.Perception.String() != "13.76" || perception.Total.String() != "1389.26" {
+		t.Errorf("percepción = %s de %s, %v", perception.Perception, perception.Total, err)
+	}
+	for field, change := range map[string]func(*Withholding){
+		"Type":                      func(w *Withholding) { w.Type = Factura },
+		"Series":                    func(w *Withholding) { w.Series = "P001" },
+		"Regime":                    func(w *Withholding) { w.Regime = "03" },
+		"Party.Identity":            func(w *Withholding) { w.Party.Identity, w.Party.Number = DNI, "12345678" },
+		"Documents":                 func(w *Withholding) { w.Documents = nil },
+		"Documents[1].ExchangeRate": func(w *Withholding) { w.Documents[1].ExchangeRate = decimal.Zero },
+		"Documents[0].Payment":      func(w *Withholding) { w.Documents[0].Type = CreditNote },
+		"Documents[0].PaymentDate":  func(w *Withholding) { w.Documents[0].PaymentDate = day.AddDays(1) },
+	} {
+		w := base(RetentionVoucher, "R001", RetentionThree)
+		change(w)
+		_, err := w.Calculate()
+		var problems Errors
+		if !errors.As(err, &problems) || problems[0].Field != field {
+			t.Errorf("%s: %v", field, err)
+		}
+	}
+}
+
 // El cliente paga siempre cantidad por precio, menos el descuento, y las partes
 // suman el total.
 func TestTotalsKeepThePrice(t *testing.T) {
@@ -122,7 +214,7 @@ func TestValidation(t *testing.T) {
 		{"Number", func(i *Invoice) { i.Number = 0 }},
 		{"IssueDate", func(i *Invoice) { i.IssueDate = NewDate(2027, 2, 30) }},
 		{"DueDate", func(i *Invoice) { i.DueDate = NewDate(2027, 1, 4) }},
-		{"Currency", func(i *Invoice) { i.Currency = "EUR" }},
+		{"Currency", func(i *Invoice) { i.Currency = "XXX" }},
 		{"Customer.Number", func(i *Invoice) { i.Customer.Number = "20000000002" }},
 		{"Customer.Identity", func(i *Invoice) { i.Customer = Customer{Identity: DNI, Number: "12345678", Name: "X"} }},
 		{"Customer.Name", func(i *Invoice) { i.Customer.Name = "AB" }},
@@ -138,7 +230,7 @@ func TestValidation(t *testing.T) {
 		{"Installments", func(i *Invoice) { i.Installments = []Installment{{NewDate(2027, 2, 5), dec("118.01")}} }},
 		{"Installments[0].Due", func(i *Invoice) { i.Installments = []Installment{{i.IssueDate, dec("118")}} }},
 		{"Waybills[0].Number", func(i *Invoice) { i.Waybills = []Reference{{SenderWaybill, "T001"}} }},
-		{"Lines", func(i *Invoice) {
+		{"Lines[0].Cargo", func(i *Invoice) {
 			i.Detraction = &Detraction{Code: CargoDetraction, Percent: dec("4"), Account: "1"}
 		}},
 	} {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func simulated(t *testing.T, config sunat.Config) (*intiotest.Server, *sunat.Cli
 
 func TestEverySampleIsAccepted(t *testing.T) {
 	server, client := simulated(t, sunat.Config{})
-	for _, s := range samples(0) {
+	for _, s := range slices.Concat(samples(0), withholdings(0)) {
 		t.Run(s.name, func(t *testing.T) {
 			signed, err := sunat.Prepare(s.document, company(t))
 			if err != nil {
@@ -51,7 +52,7 @@ func TestEverySampleIsAccepted(t *testing.T) {
 			}
 		})
 	}
-	if got := len(server.Records()); got != len(samples(0)) {
+	if got := len(server.Records()); got != len(samples(0))+len(withholdings(0)) {
 		t.Errorf("registrados = %d", got)
 	}
 }
