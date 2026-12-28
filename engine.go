@@ -45,7 +45,10 @@ const (
 
 	maxKeyLength = 200
 
+	// firstPoll y maxPoll limitan la espera entre dos consultas de un ticket que
+	// SUNAT sigue procesando.
 	firstPoll       = 10 * time.Second
+	maxPoll         = 5 * time.Minute
 	voidNumberTries = 10
 )
 
@@ -609,7 +612,7 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 	}
 	e.measureSend(ctx, record, err)
 	if err == nil && record.ticketed() {
-		record.State, record.Code, record.Message = Waiting, 0, "SUNAT la está procesando"
+		record.State, record.Code, record.Message = Waiting, 0, processing
 		record.NextAttempt = e.clock().Add(firstPoll)
 		e.save(ctx, record, true)
 		return
@@ -657,6 +660,7 @@ func (e *Engine) send(ctx context.Context, record Record, company sunat.Company)
 }
 
 const (
+	processing     = "SUNAT la está procesando"
 	takenElsewhere = "SUNAT ya tenía ese número antes del primer envío: lo emitió otro sistema"
 	takenUnknown   = "SUNAT ya tiene ese número y no se puede pedir su constancia"
 )
@@ -713,7 +717,21 @@ func (e *Engine) poll(ctx context.Context, record Record, company sunat.Company)
 		e.review(ctx, record, "venció el plazo y SUNAT no da el resultado de la baja")
 		return
 	}
+	if err == nil {
+		// SUNAT respondió: no es una falla, así que se vuelve a preguntar pronto y
+		// se olvidan las fallas anteriores.
+		record.Code, record.Message, record.Attempts = 0, processing, 0
+		record.NextAttempt = e.clock().Add(pollWait(e.clock().Sub(record.CreatedAt)))
+		e.save(ctx, record, true)
+		return
+	}
 	e.retryLater(ctx, record)
+}
+
+// pollWait crece con el tiempo que lleva el comprobante: seguido al principio y
+// más espaciado si SUNAT tarda.
+func pollWait(age time.Duration) time.Duration {
+	return min(max(age/6, firstPoll), maxPoll)
 }
 
 // reject cierra un rechazo. El de una baja o guía que se envió más de una vez puede ser

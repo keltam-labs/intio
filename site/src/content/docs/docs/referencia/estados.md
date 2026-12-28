@@ -9,7 +9,7 @@ description: Lee Record.State para conocer la situación actual. Usa Event.Type 
 | --- | --- | --- |
 | `Queued` | `queued` | Firmado, en cola |
 | `Sending` | `sending` | Un proceso lo está enviando |
-| `Waiting` | `waiting` | Baja con ticket pendiente |
+| `Waiting` | `waiting` | Baja o guía con ticket pendiente; el motor vuelve a preguntar solo |
 | `Uncertain` | `uncertain` | Pudo registrarse. El motor lo averigua |
 | `Accepted` | `accepted` | Aceptado, incluso con observaciones |
 | `Rejected` | `rejected` | Rechazado. No reutilices el número |
