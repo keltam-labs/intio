@@ -13,6 +13,9 @@ const (
 
 	SenderWaybill  Type = "09" // guía de remisión del remitente
 	CarrierWaybill Type = "31" // guía de remisión del transportista
+
+	RetentionVoucher  Type = "20" // comprobante de retención
+	PerceptionVoucher Type = "40" // comprobante de percepción
 )
 
 // Currency es la moneda, con su código ISO 4217.
@@ -21,14 +24,15 @@ type Currency string
 const (
 	PEN Currency = "PEN"
 	USD Currency = "USD"
+	EUR Currency = "EUR"
+	GBP Currency = "GBP"
 )
 
-func (c Currency) words() string {
-	if c == USD {
-		return "DÓLARES AMERICANOS"
-	}
-	return "SOLES"
-}
+var currencyWords = map[Currency]string{PEN: "SOLES", USD: "DÓLARES AMERICANOS", EUR: "EUROS", GBP: "LIBRAS ESTERLINAS"}
+
+func (c Currency) valid() bool { return currencyWords[c] != "" }
+
+func (c Currency) words() string { return currencyWords[c] }
 
 // Identity es el tipo de documento de identidad, del catálogo 06.
 type Identity string
@@ -40,10 +44,19 @@ const (
 	RUC             Identity = "6"
 	Passport        Identity = "7"
 	DiplomaticCard  Identity = "A"
+	ForeignID       Identity = "B" // documento del país de residencia, no domiciliado
+	ForeignTaxID    Identity = "C" // TIN, persona natural
+	ForeignEntityID Identity = "D" // IN, persona jurídica
+	AndeanCard      Identity = "E" // tarjeta andina de migración
+	TemporaryPermit Identity = "F" // permiso temporal de permanencia
+	SafeConduct     Identity = "G" // salvoconducto
 	WithoutDocument Identity = "-"
 )
 
-var identities = []Identity{NoIdentity, DNI, ForeignerCard, RUC, Passport, DiplomaticCard, WithoutDocument}
+var identities = []Identity{
+	NoIdentity, DNI, ForeignerCard, RUC, Passport, DiplomaticCard, ForeignID, ForeignTaxID, ForeignEntityID, AndeanCard,
+	TemporaryPermit, SafeConduct, WithoutDocument,
+}
 
 // Affectation es la afectación al IGV de una línea, del catálogo 07.
 type Affectation string
@@ -52,6 +65,8 @@ const (
 	Taxed      Affectation = "10" // gravado, operación onerosa
 	Exempt     Affectation = "20" // exonerado, operación onerosa
 	Unaffected Affectation = "30" // inafecto, operación onerosa
+	IVAP       Affectation = "17" // arroz pilado, gravado con el IVAP
+	Export     Affectation = "40"
 
 	FreePrize        Affectation = "11" // gravado, retiro por premio
 	FreeDonation     Affectation = "12" // gravado, retiro por donación
@@ -70,27 +85,66 @@ const (
 )
 
 var affectations = []Affectation{
-	Taxed, Exempt, Unaffected,
+	Taxed, Exempt, Unaffected, IVAP, Export,
 	FreePrize, FreeDonation, FreeWithdrawal, FreeAdvertising, FreeBonus, FreeToWorkers, FreeExempt,
 	FreeUnaffected, UnaffectedPull, UnaffectedSample, UnaffectedUnion, UnaffectedPrize, UnaffectedAds, UnaffectedFree,
 }
 
-// Free dice si la línea se entrega gratis: informa un valor, pero no se cobra.
+// Free dice si la afectación es siempre de una entrega gratuita. IVAP y Export
+// no lo son: ahí lo dice Line.Free.
 func (a Affectation) Free() bool {
-	return a != Taxed && a != Exempt && a != Unaffected
+	return a != Taxed && a != Exempt && a != Unaffected && a != IVAP && a != Export
 }
 
 func (a Affectation) valid() bool { return slices.Contains(affectations, a) }
 
-// bearsIGV dice si la línea calcula IGV, se cobre o no.
+// bearsIGV dice si la línea calcula IGV o IVAP, se cobre o no.
 func (a Affectation) bearsIGV() bool { return len(a) == 2 && a[0] == '1' }
 
-// CargoDetraction es el código del transporte de carga en el catálogo 54.
-const CargoDetraction = "027"
+// Detracciones que llevan datos propios (catálogo 54).
+const (
+	FishingDetraction   = "004" // recursos hidrobiológicos
+	CargoDetraction     = "027" // transporte de carga
+	PassengerDetraction = "028" // transporte de pasajeros
+)
 
-// Motivos que admiten las notas (catálogos 09 y 10). Quedan fuera los de
-// exportación, IVAP y cambio de fechas de pago.
+// Operation es el tipo de operación de una venta, del catálogo 51. Vacío es la
+// venta interna; el de una detracción o una percepción lo pone Intio.
+type Operation string
+
+const (
+	ExportGoods           Operation = "0200"
+	ExportServices        Operation = "0201" // prestados íntegramente en el país
+	ExportLodging         Operation = "0202" // hospedaje a no domiciliados
+	ExportShipping        Operation = "0203" // transporte de navieras
+	ExportVesselServices  Operation = "0204" // a naves y aeronaves de bandera extranjera
+	ExportTourPackage     Operation = "0205" // servicios de un paquete turístico
+	ExportCargoServices   Operation = "0206" // complementarios al transporte de carga
+	ExportEnergy          Operation = "0207" // energía a zonas especiales
+	ExportServicesPartial Operation = "0208" // prestados en parte en el extranjero
+	NonDomiciledSale      Operation = "0401" // a no domiciliados, sin ser exportación
+	TaxFreeSale           Operation = "2106" // a turistas, tax free
+)
+
+func (o Operation) valid() bool {
+	return o == "" || o.export() || o == NonDomiciledSale || o == TaxFreeSale
+}
+
+func (o Operation) export() bool {
+	return len(o) == 4 && o >= ExportGoods && o <= ExportServicesPartial
+}
+
+// NewTerms es el motivo de la nota de crédito que solo corrige el monto pendiente
+// o las fechas de pago.
+const NewTerms = "13"
+
+const (
+	exportReason = "11"
+	ivapReason   = "12"
+)
+
+// Motivos que admiten las notas (catálogos 09 y 10).
 var (
-	creditReasons = []string{"01", "02", "03", "04", "05", "06", "07", "08", "09", "10"}
-	debitReasons  = []string{"01", "02", "03"}
+	creditReasons = []string{"01", "02", "03", "04", "05", "06", "07", "08", "09", "10", exportReason, ivapReason, NewTerms}
+	debitReasons  = []string{"01", "02", "03", exportReason, ivapReason}
 )

@@ -3,7 +3,7 @@
 Intio es una librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT. Arma el XML, lo firma con el
 certificado de cada empresa, lo envía, sigue su resultado y se recupera sola cuando SUNAT no está disponible.
 
-Estado: facturas, boletas, notas, bajas, guías y motor implementados. Módulo: `github.com/keltam-labs/intio`, con la
+Estado: facturas, boletas, notas, retenciones, percepciones, bajas, guías y motor implementados. Módulo: `github.com/keltam-labs/intio`, con la
 [Licencia de uso de Intio](../LICENSE).
 
 ## 1. Alcance
@@ -14,12 +14,19 @@ Estado: facturas, boletas, notas, bajas, guías y motor implementados. Módulo: 
 | Nota de crédito y de débito | 07, 08 | SOAP `sendBill` | 1 |
 | Comunicación de baja, resumen diario | RA, RC | SOAP `sendSummary` y `getStatus` | 3 |
 | Guía de remisión remitente y transportista | 09, 31 | API REST con ticket | 4 |
+| Comprobante de retención y de percepción | 20, 40 | SOAP `sendBill`, en su propio servicio | 6 |
+| Reversión de retenciones y percepciones | RR | SOAP `sendSummary` y `getStatus`, en ese mismo servicio | 6 |
 
-En facturas y boletas, la primera versión cubre: soles y dólares, operaciones gravadas, exoneradas, inafectas y gratuitas,
-descuentos por línea, venta al crédito con cuotas, detracción (también la de transporte de carga, con sus valores referenciales), orden de
-compra y guías relacionadas.
+Facturas, boletas y notas cubren:
 
-Quedan fuera por ahora: descuentos globales, notas por cambio de fechas de pago (motivo 13), anticipos, exportación, percepción, retención, ICBPER, liquidación de compra y PSE.
+- Soles, dólares, euros y libras; al contado o al crédito con cuotas.
+- Operaciones gravadas, exoneradas, inafectas, gratuitas, de exportación y con IVAP; ISC e ICBPER.
+- Descuentos por línea, globales y al total, otros cargos y anticipos.
+- Detracción, con los datos propios del transporte de carga y de los recursos hidrobiológicos; percepción y retención.
+- Ventas a no domiciliados y a turistas, leyendas de la Amazonía, placa, orden de compra y guías relacionadas.
+- Series de contingencia y notas por cambio de fechas de pago (motivo 13).
+
+Quedan fuera: liquidación de compra, transbordo programado en las guías y PSE.
 
 Intio no numera, no genera el PDF y no guarda credenciales: eso es del sistema que la integra. Para el PDF entrega los datos del QR
 y los totales.
@@ -151,7 +158,14 @@ Antes de vencer se avisa con `deadline.at_risk`.
   y la otra recibe el ZIP y da un ticket. El token se guarda en memoria y se renueva solo.
 - Sus credenciales se pausan aparte (`PauseKey`): si fallan, las facturas siguen saliendo, y al revés.
 - El QR no se conoce al firmar: SUNAT lo da en la constancia y queda en `Record.QR`.
-- Quedan fuera los motivos 08 y 09 (importación y exportación) y el transbordo programado.
+- Una importación o exportación cita su DAM o DS, y cada bien, su número de serie en ella, salvo que se traslade completa.
+- Los datos aduaneros, las autorizaciones especiales y la subcontratación solo se han contrastado con los XSD y el simulador.
+
+### Retenciones y percepciones
+
+- Usan los XSD propios de SUNAT (`Retention-1` y `Perception-1`), sobre UBL 2.0, y otro servicio: `WithholdingURL`.
+- Los importes van en soles. Cada pago en otra moneda lleva su tipo de cambio.
+- No tienen un plazo configurado, y su reversión tampoco.
 
 ## 8. Ambientes
 
@@ -159,8 +173,8 @@ Antes de vencer se avisa con `deadline.at_risk`.
 |---|---|---|---|
 | Destino | `intio-sim` | SUNAT beta | SUNAT |
 | Certificado | De prueba, generado | No exige uno registrado en SUNAT | El de la empresa |
-| Facturas, boletas y notas | Sí | Sí | Sí |
-| Bajas y resúmenes | Sí | Sí, comprobado el 2026-12-27 | Sí |
+| Facturas, boletas, notas, retenciones y percepciones | Sí | Sí | Sí |
+| Bajas, resúmenes y reversiones | Sí | Sí, comprobado el 2026-12-27 | Sí |
 | Guías | Sí | Sin dirección oficial conocida | Sí |
 | Validez tributaria | No | No | Sí |
 
@@ -198,6 +212,7 @@ bitácora; el vencimiento del certificado lo devuelve `Check`.
 | 3. Bajas | RA, RC y `Void` | Probado en beta, si los admite |
 | 4. Guías | 09 y 31 | Simulador, XSD y un piloto controlado (falta el piloto) |
 | 5. Publicación | Licencia, guía, ejemplo, `v0.1.0` | Un proyecto nuevo emite contra el simulador siguiendo solo la guía |
+| 6. Cobertura | Los demás casos de facturas, notas y guías; retención y percepción | Beta acepta un caso de cada uno; las guías, el simulador y los XSD |
 
 El piloto de facturación puede empezar al terminar la fase 3.
 
@@ -205,10 +220,10 @@ El piloto de facturación puede empezar al terminar la fase 3.
 
 | Tema | Cómo |
 |---|---|
-| Códigos de `getStatusCdr` para «no existe», y si admite boletas | Manual del programador de SUNAT (su sitio bloquea descargas automáticas) |
+| Códigos de `getStatusCdr` para «no existe», y si admite boletas, retenciones y percepciones | Manual del programador de SUNAT (su sitio bloquea descargas automáticas) |
 | Clasificación de los faults 0100 a 1999, uno por uno | Catálogo de errores de SUNAT |
 | Código de guía duplicada y API de pruebas de guías | Manual de servicios GRE y soporte de SUNAT |
-| Plazo de envío de boletas y de guías | Normas vigentes o contador |
+| Plazo de envío de boletas, guías, retenciones, percepciones, reversiones y comprobantes de contingencia | Normas vigentes o contador |
 | Si un documento firmado sigue siendo válido cuando el certificado vence antes del envío | SUNAT |
 | Cómo probar usuario y Clave SOL sin emitir | En producción, con una consulta de CDR: beta acepta cualquier clave |
 | Disponibilidad de la marca «Intio» | Indecopi |

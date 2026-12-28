@@ -36,7 +36,10 @@ const (
 	betaHost          = "e-beta.sunat.gob.pe"
 	productionBill    = "https://" + productionHost + "/ol-ti-itcpfegem/billService"
 	productionConsult = "https://" + productionHost + "/ol-it-wsconscpegem/billConsultService"
-	betaBill          = "https://" + betaHost + "/ol-ti-itcpfegem-beta/billService"
+	// Las retenciones y percepciones tienen su propio servicio.
+	productionWithholding = "https://" + productionHost + "/ol-ti-itemision-otroscpe-gem/billService"
+	betaWithholding       = "https://" + betaHost + "/ol-ti-itemision-otroscpe-gem-beta/billService"
+	betaBill              = "https://" + betaHost + "/ol-ti-itcpfegem-beta/billService"
 
 	defaultTimeout  = 90 * time.Second
 	maxResponseSize = 10 << 20
@@ -51,6 +54,9 @@ type Config struct {
 	BillURL string
 	// ConsultURL reemplaza el servicio de consulta de CDR. Beta no lo tiene.
 	ConsultURL string
+	// WithholdingURL reemplaza el servicio de retenciones y percepciones. Si no
+	// se indica y BillURL sí, es BillURL.
+	WithholdingURL string
 	// WaybillURL y TokenURL reemplazan la API de guías y la que da su token. Van
 	// juntas. En Simulated son la de BillURL; Beta no tiene unas conocidas.
 	WaybillURL, TokenURL string
@@ -65,6 +71,7 @@ type Config struct {
 type Client struct {
 	environment          Environment
 	billURL, consultURL  string
+	withholdingURL       string
 	waybillURL, tokenURL string
 	http                 *http.Client
 
@@ -74,10 +81,13 @@ type Client struct {
 
 // NewClient arma un cliente y comprueba que sus direcciones sean del ambiente.
 func NewClient(config Config) (*Client, error) {
-	c := &Client{environment: config.Environment, billURL: config.BillURL, consultURL: config.ConsultURL,
+	c := &Client{environment: config.Environment, billURL: config.BillURL, consultURL: config.ConsultURL, withholdingURL: config.WithholdingURL,
 		waybillURL: strings.TrimSuffix(config.WaybillURL, "/"), tokenURL: strings.TrimSuffix(config.TokenURL, "/"), tokens: map[tokenKey]token{}}
 	if (c.waybillURL == "") != (c.tokenURL == "") {
 		return nil, errors.New("WaybillURL y TokenURL van juntas")
+	}
+	if c.withholdingURL == "" {
+		c.withholdingURL = config.BillURL
 	}
 	switch config.Environment {
 	case Simulated:
@@ -95,6 +105,9 @@ func NewClient(config Config) (*Client, error) {
 		if c.billURL == "" {
 			c.billURL = betaBill
 		}
+		if c.withholdingURL == "" {
+			c.withholdingURL = betaWithholding
+		}
 	case Production:
 		if c.consultURL == "" && c.billURL == "" {
 			c.consultURL = productionConsult
@@ -102,13 +115,16 @@ func NewClient(config Config) (*Client, error) {
 		if c.billURL == "" {
 			c.billURL = productionBill
 		}
+		if c.withholdingURL == "" {
+			c.withholdingURL = productionWithholding
+		}
 		if c.waybillURL == "" {
 			c.waybillURL, c.tokenURL = productionWaybill, productionToken
 		}
 	default:
 		return nil, fmt.Errorf("ambiente %q: debe ser simulated, beta o production", config.Environment)
 	}
-	for _, address := range []string{c.billURL, c.consultURL, c.waybillURL, c.tokenURL} {
+	for _, address := range []string{c.billURL, c.withholdingURL, c.consultURL, c.waybillURL, c.tokenURL} {
 		if address == "" {
 			continue
 		}
@@ -158,7 +174,15 @@ func (c *Client) CanConsult() bool { return c.consultURL != "" }
 // Timeout es el tiempo máximo de cada llamada.
 func (c *Client) Timeout() time.Duration { return c.http.Timeout }
 
-// SendBill envía una factura, boleta o nota y devuelve su CDR, que puede ser de
+// serviceOf es el servicio que recibe ese tipo de documento.
+func (c *Client) serviceOf(kind cpe.Type) string {
+	if kind.IsWithholding() || kind == cpe.Reversal {
+		return c.withholdingURL
+	}
+	return c.billURL
+}
+
+// SendBill envía una factura, boleta, nota, retención o percepción y devuelve su CDR, que puede ser de
 // rechazo. Un error es siempre *Error; su Class dice qué se sabe del envío.
 func (c *Client) SendBill(ctx context.Context, company Company, signed Signed) (CDR, error) {
 	if signed.RUC != company.RUC {
@@ -169,7 +193,7 @@ func (c *Client) SendBill(ctx context.Context, company Company, signed Signed) (
 	}
 	body := `<ser:sendBill><fileName>` + xmlw.EscapeText(signed.Name()) + `.zip</fileName><contentFile>` +
 		base64.StdEncoding.EncodeToString(signed.ZIP) + `</contentFile></ser:sendBill>`
-	if err := c.call(ctx, c.billURL, "urn:sendBill", company, body, &response); err != nil {
+	if err := c.call(ctx, c.serviceOf(signed.ID.Type), "urn:sendBill", company, body, &response); err != nil {
 		return CDR{}, err
 	}
 	return decodeCDR(response.Content, signed.ID)
@@ -186,7 +210,7 @@ func (c *Client) SendSummary(ctx context.Context, company Company, signed Signed
 	}
 	body := `<ser:sendSummary><fileName>` + xmlw.EscapeText(signed.Name()) + `.zip</fileName><contentFile>` +
 		base64.StdEncoding.EncodeToString(signed.ZIP) + `</contentFile></ser:sendSummary>`
-	if err := c.call(ctx, c.billURL, "urn:sendSummary", company, body, &response); err != nil {
+	if err := c.call(ctx, c.serviceOf(signed.ID.Type), "urn:sendSummary", company, body, &response); err != nil {
 		return "", err
 	}
 	if ticket = strings.TrimSpace(response.Ticket); ticket == "" {
@@ -206,7 +230,7 @@ func (c *Client) GetStatus(ctx context.Context, company Company, ticket string, 
 		Content string `xml:"Body>getStatusResponse>status>content"`
 	}
 	body := `<ser:getStatus><ticket>` + xmlw.EscapeText(ticket) + `</ticket></ser:getStatus>`
-	if err := c.call(ctx, c.billURL, "urn:getStatus", company, body, &response); err != nil {
+	if err := c.call(ctx, c.serviceOf(id.Type), "urn:getStatus", company, body, &response); err != nil {
 		return nil, err
 	}
 	code := strings.TrimSpace(response.Code)

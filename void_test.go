@@ -23,6 +23,17 @@ func receipt(number int) *cpe.Invoice {
 	return i
 }
 
+func withholding(number int) *cpe.Withholding {
+	i := invoice(number)
+	return &cpe.Withholding{
+		Type: cpe.RetentionVoucher, Series: "R001", Number: number, IssueDate: i.IssueDate, Party: i.Customer, Regime: cpe.RetentionThree,
+		Documents: []cpe.WithheldDocument{{
+			Reference: cpe.Reference{Type: cpe.Factura, Number: "F001-9"}, IssueDate: i.IssueDate, Currency: cpe.PEN,
+			Total: decimal.NewFromInt(1180), Payment: decimal.NewFromInt(1180), PaymentDate: i.IssueDate,
+		}},
+	}
+}
+
 // accepted emite un documento y lo deja aceptado.
 func (w *world) accepted(e *intio.Engine, document cpe.Document) intio.Record {
 	w.t.Helper()
@@ -65,7 +76,7 @@ func TestVoidEveryFault(t *testing.T) {
 		{"consulta caída", []intiotest.Kind{"", intiotest.Down, intiotest.DropAfter, intiotest.UnreadableCDR}, intio.Accepted, true},
 		{"consulta sin permiso", []intiotest.Kind{"", intiotest.BadCredentials}, intio.Accepted, true},
 	} {
-		for _, document := range []cpe.Document{invoice(1), receipt(1)} {
+		for _, document := range []cpe.Document{invoice(1), receipt(1), withholding(1)} {
 			t.Run(test.name+"/"+string(document.ID().Type), func(t *testing.T) {
 				t.Parallel()
 				w := newWorld(t)

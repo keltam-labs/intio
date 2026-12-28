@@ -5,7 +5,7 @@
 Librería de Go para emitir comprobantes electrónicos peruanos directamente ante SUNAT: arma el XML UBL 2.1, lo firma con el
 certificado de la empresa, lo envía y lee la constancia (CDR).
 
-Emite facturas, boletas y notas de crédito y de débito, y se ocupa de lo que pasa cuando SUNAT no responde: cola, reintentos,
+Emite facturas, boletas, notas de crédito y de débito, y comprobantes de retención y de percepción, y se ocupa de lo que pasa cuando SUNAT no responde: cola, reintentos,
 envíos cortados, plazos y bajas. También emite guías de remisión de remitente y de transportista. El [diseño](doc/diseno.md) explica cada decisión.
 
 ```sh
@@ -64,7 +64,7 @@ venta y su comprobante juntos, pásale `postgres.WithTx(ctx, tx)`.
 baja, err := motor.Void(ctx, "empresa-1", "baja-981", registro.ID, "ERROR EN EL RUC")
 ```
 
-Intio elige comunicación de baja o resumen diario según el comprobante. Hay 7 días calendario desde la emisión. La baja tiene su
+Intio elige comunicación de baja, resumen diario o reversión según el comprobante. Hay 7 días calendario desde la emisión. La baja tiene su
 propio estado y sus eventos (`void.accepted`, `void.rejected`…); al aceptarse, el comprobante queda con `Voided`. Si otro sistema
 también envía bajas de la misma empresa, usa `Config.FirstVoid` para no repetir correlativos.
 
@@ -129,7 +129,7 @@ En pruebas de Go, `intiotest.NewServer()` levanta el mismo simulador.
 gofmt -l . && go vet ./... && go test ./...
 INTIO_UBL_XSD=<carpeta xsd de UBL 2.1> go test ./sunat -run TestExternal   # XSD oficiales y firma con el JDK
 INTIO_POSTGRES_URL=postgres://… go test .                                  # motor sobre PostgreSQL
-INTIO_BETA=1 go test ./sunat -run TestBeta                                 # envía a la beta de SUNAT, ~45 s
+INTIO_BETA=1 go test ./sunat -run TestBeta                                 # envía a la beta de SUNAT, ~5 min
 ```
 
 ## Licencia

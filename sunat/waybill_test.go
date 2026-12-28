@@ -79,6 +79,31 @@ func waybills() []sample {
 			w.Vehicles = append(w.Vehicles, cpe.Vehicle{Plate: "DEF456"})
 			w.Drivers = append(w.Drivers, cpe.Driver{Identity: cpe.ForeignerCard, Number: "001234567", FirstName: "LUIS", LastName: "DEMO", License: "Q87654321"})
 		})},
+		{"guía de remitente, importación", private(func(w *cpe.Waybill) {
+			w.Reason, w.Recipient = cpe.Import, cpe.Customer{Identity: cpe.RUC, Number: testRUC, Name: "EMPRESA DE PRUEBA"}
+			w.Related = []cpe.Related{{Reference: cpe.Reference{Type: cpe.CustomsDeclaration, Number: "118-2026-10-123456"}}}
+			for n := range w.Items {
+				w.Items[n].Customs = &cpe.Customs{Declaration: "118-2026-10-123456", Series: n + 1}
+			}
+		})},
+		{"guía de remitente, exportación completa", private(func(w *cpe.Waybill) {
+			w.Reason, w.FullDeclaration = cpe.Exportation, true
+			w.Related = []cpe.Related{{Reference: cpe.Reference{Type: cpe.SimplifiedDeclaration, Number: "118-2026-48-123456"}}}
+		})},
+		{"guía de remitente, vehículo del transportista", private(func(w *cpe.Waybill) {
+			w.Transport, w.HandoverDate, w.EmptyPackagingReturn = cpe.PublicTransport, w.StartDate, true
+			w.Authorization = &cpe.Authorization{Entity: "01", Number: "AUT-1"}
+			w.Carrier = &cpe.Carrier{RUC: sender.Number, Name: "TRANSPORTES DE PRUEBA", Authorization: &cpe.Authorization{Entity: "06", Number: "AUT-2"}}
+		})},
+		{"guía de transportista, subcontratada", carrier(func(w *cpe.Waybill) {
+			w.Subcontractor, w.PaidBySubcontractor = &sender, true
+			w.Authorization = &cpe.Authorization{Entity: "06", Number: "AUT-3"}
+			w.Vehicles = []cpe.Vehicle{
+				{Plate: "ABC123", Card: "ABC321981R", Authorization: &cpe.Authorization{Entity: "06", Number: "AUT-4"}},
+				{Plate: "DEF456", Card: "ABC321981S", Authorization: &cpe.Authorization{Entity: "06", Number: "AUT-5"}},
+			}
+			w.Related = []cpe.Related{{Reference: cpe.Reference{Type: "69", Number: "15-1234"}, Issuer: sender}}
+		})},
 		{"guía de transportista, retorno vacío", carrier(func(w *cpe.Waybill) { w.EmptyVehicleReturn = true })},
 		{"guía de transportista, retorno con envases", carrier(func(w *cpe.Waybill) { w.EmptyPackagingReturn = true })},
 	}

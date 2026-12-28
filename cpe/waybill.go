@@ -35,9 +35,15 @@ type Waybill struct {
 	Notes      []string
 
 	// Vehicles y Drivers van con el principal primero. Son obligatorios en la
-	// guía del transportista y en el transporte privado.
+	// guía del transportista y en el transporte privado. En el público son
+	// opcionales: los del transportista.
 	Vehicles []Vehicle
 	Drivers  []Driver
+	// Authorization es la autorización especial del emisor, opcional.
+	Authorization *Authorization
+	// EmptyVehicleReturn y EmptyPackagingReturn indican un retorno con el
+	// vehículo vacío o con envases vacíos.
+	EmptyVehicleReturn, EmptyPackagingReturn bool
 
 	// Lo que sigue solo lo lleva la guía del remitente.
 
@@ -45,8 +51,13 @@ type Waybill struct {
 	ReasonText string // obligatorio si Reason es OtherReason
 	Transport  Transport
 	// Carrier es el transportista de un traslado público.
-	Carrier  *Carrier
-	Packages int // número de bultos, opcional
+	Carrier *Carrier
+	// HandoverDate es cuándo se entregan los bienes al transportista, opcional.
+	HandoverDate Date
+	Packages     int // número de bultos, opcional
+	// FullDeclaration indica, en Import o Exportation, que se traslada todo lo de
+	// la DAM o DS: Items no necesita Customs.
+	FullDeclaration bool
 	// LightVehicle indica un vehículo de categoría M1 o L: no informa placa ni
 	// conductor.
 	LightVehicle bool
@@ -57,9 +68,16 @@ type Waybill struct {
 	MTC string
 	// FreightPayer es quien paga el flete, si no es el remitente.
 	FreightPayer *Customer
-	// EmptyVehicleReturn y EmptyPackagingReturn indican un retorno con el
-	// vehículo vacío o con envases vacíos.
-	EmptyVehicleReturn, EmptyPackagingReturn bool
+	// Subcontractor es la empresa de transporte que subcontrató al emisor.
+	// PaidBySubcontractor indica que ella paga el flete.
+	Subcontractor       *Customer
+	PaidBySubcontractor bool
+}
+
+// Authorization es una autorización especial, como la de SUCAMEC.
+type Authorization struct {
+	Entity string // código de la entidad que la emite, de dos dígitos
+	Number string
 }
 
 // Stop es el punto de partida o de llegada de un traslado.
@@ -76,7 +94,21 @@ type Item struct {
 	Description string
 	Unit        string // catálogo 03; vacío es NIU (unidad)
 	Quantity    decimal.Decimal
+	// Customs es obligatorio en Import y Exportation, salvo con FullDeclaration.
+	Customs *Customs
 }
+
+// Customs ubica un bien en una declaración aduanera.
+type Customs struct {
+	Declaration string // número de la DAM o DS, como «118-2026-10-123456»
+	Series      int    // número de serie dentro de ella
+}
+
+// Declaraciones aduaneras que sustentan una importación o exportación.
+const (
+	CustomsDeclaration    Type = "50" // DAM
+	SimplifiedDeclaration Type = "52" // DS
+)
 
 // Related es un documento que sustenta el traslado.
 type Related struct {
@@ -86,7 +118,13 @@ type Related struct {
 }
 
 // Vehicle es un vehículo. La placa va sin guion.
-type Vehicle struct{ Plate string }
+type Vehicle struct {
+	Plate string
+	// Card es la Tarjeta Única de Circulación o el certificado de habilitación
+	// vehicular, opcional.
+	Card          string
+	Authorization *Authorization // opcional
+}
 
 // Driver es un conductor.
 type Driver struct {
@@ -100,6 +138,8 @@ type Driver struct {
 type Carrier struct {
 	RUC, Name string
 	MTC       string // opcional
+	// Authorization es su autorización especial, opcional.
+	Authorization *Authorization
 }
 
 // Transport es la modalidad del traslado, del catálogo 18.
@@ -121,6 +161,8 @@ const (
 	Consignment           TransferReason = "05"
 	Return                TransferReason = "06"
 	PickupTransformed     TransferReason = "07" // recojo de bienes transformados
+	Import                TransferReason = "08"
+	Exportation           TransferReason = "09"
 	OtherReason           TransferReason = "13"
 	SaleToConfirm         TransferReason = "14" // venta sujeta a confirmación del comprador
 	ForTransformation     TransferReason = "17"
@@ -130,7 +172,8 @@ const (
 var reasonNames = map[TransferReason]string{
 	Sale: "Venta", Purchase: "Compra", SaleToThirdParty: "Venta con entrega a terceros",
 	BetweenEstablishments: "Traslado entre establecimientos de la misma empresa", Consignment: "Consignación",
-	Return: "Devolución", PickupTransformed: "Recojo de bienes transformados", OtherReason: "Otros",
+	Return: "Devolución", PickupTransformed: "Recojo de bienes transformados",
+	Import: "Importación", Exportation: "Exportación", OtherReason: "Otros",
 	SaleToConfirm: "Venta sujeta a confirmación del comprador", ForTransformation: "Traslado de bienes para transformación",
 	ItinerantIssuer: "Traslado emisor itinerante de comprobantes de pago",
 }
@@ -143,7 +186,28 @@ var relatedNames = map[Type]string{
 	Factura: "Factura", Boleta: "Boleta de Venta", "04": "Liquidación de Compra", SenderWaybill: "Guía de Remisión Remitente",
 	"12": "Ticket o cinta emitido por máquina registradora", CarrierWaybill: "Guía de Remisión Transportista",
 	"48": "Comprobante de Operaciones - Ley N° 29972", "49": "Constancia de Depósito - IVAP",
+	CustomsDeclaration: "Declaración Aduanera de Mercancías", SimplifiedDeclaration: "Declaración Simplificada",
+	"65": "Autorización de Circulación para transportar MATPEL - Callao",
+	"66": "Autorización de Circulación para transporte de carga y mercancías en Lima Metropolitana",
+	"67": "Permiso de Operación Especial para el servicio de transporte de MATPEL - MTC",
+	"68": "Habilitación Sanitaria de Transporte Terrestre de Productos Pesqueros y Acuícolas",
+	"69": "Permiso / Autorización de operación de transporte de mercancías",
+	"71": "Resolución de Adjudicación de bienes - SUNAT", "72": "Resolución de Comiso de bienes - SUNAT",
+	"73": "Guía de Transporte Forestal o de Fauna - SERFOR", "74": "Guía de Tránsito - SUCAMEC",
+	"75": "Autorización para operar como empresa de Saneamiento Ambiental - MINSA",
+	"76": "Autorización para manejo y recojo de residuos sólidos peligrosos y no peligrosos",
+	"77": "Certificado fitosanitario la movilización de plantas, productos vegetales, y otros artículos reglamentados",
+	"78": "Registro Único de Usuarios y Transportistas de Alcohol Etílico", "80": "Constancia de Depósito - Detracción",
+	"81": "Código de autorización emitida por el SCOP", "82": "Declaración jurada de mudanza", "91": "Manifiesto de carga",
+	"92": "Cita / Orden de Entrega de Mercancías del Terminal Portuario", "93": "Documento ZOFRATACNA", "94": "Solicitud de traslado - ZED",
+	"95": "Solicitud de traslado - ZOFRATACNA",
 }
+
+// Los demás documentos sirven en las dos guías.
+var (
+	senderRelated  = []Type{CustomsDeclaration, SimplifiedDeclaration, "71", "72", "73", "74", "75", "76", "77", "78", "81", "91", "92"}
+	carrierRelated = []Type{CarrierWaybill, "65", "66", "67", "68", "69", "82", "93", "94", "95"}
+)
 
 // Name es el tipo de documento en palabras.
 func (r Related) Name() string { return relatedNames[r.Type] }
@@ -156,6 +220,11 @@ var (
 	licensePattern = regexp.MustCompile(`^[A-Z0-9]{9,10}$`)
 	mtcPattern     = regexp.MustCompile(`^[A-Z0-9]{1,20}$`)
 	relatedPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,20}$`)
+	// customsPattern es aduana, año, régimen y número.
+	customsPattern       = regexp.MustCompile(`^\d{3}-\d{4}-\d{2}-\d{6}$`)
+	cardPattern          = regexp.MustCompile(`^[A-Z0-9]{10,15}$`)
+	twoDigits            = regexp.MustCompile(`^\d{2}$`)
+	authorizationPattern = regexp.MustCompile(`^[A-Za-z0-9/.-]{1,50}$`)
 )
 
 const (
@@ -196,8 +265,16 @@ func (w *Waybill) Calculate() (Totals, error) {
 	c.check(len(w.Related) <= maxRelated, "Related", "admite hasta %d documentos", maxRelated)
 	for n, related := range w.Related {
 		field := fmt.Sprintf("Related[%d]", n)
-		c.check(related.Name() != "", field+".Type", "tipo %q no admitido", related.Type)
-		c.check(relatedPattern.MatchString(related.Number), field+".Number", "no es un número de documento")
+		wrong := senderRelated
+		if !carrier {
+			wrong = carrierRelated
+		}
+		c.check(related.Name() != "" && !slices.Contains(wrong, related.Type), field+".Type", "tipo %q no admitido en esta guía", related.Type)
+		if related.Type == CustomsDeclaration || related.Type == SimplifiedDeclaration {
+			c.check(customsPattern.MatchString(related.Number), field+".Number", "se escribe como 118-2026-10-123456")
+		} else {
+			c.check(relatedPattern.MatchString(related.Number), field+".Number", "no es un número de documento")
+		}
 		if related.Issuer.Number != "" {
 			c.identity(related.Issuer.Identity, related.Issuer.Number, field+".Issuer")
 		}
@@ -205,6 +282,8 @@ func (w *Waybill) Calculate() (Totals, error) {
 	for n, note := range w.Notes {
 		c.text(note, fmt.Sprintf("Notes[%d]", n), true, 250)
 	}
+	c.authorization(w.Authorization, "Authorization")
+	c.check(!w.EmptyVehicleReturn || !w.EmptyPackagingReturn, "EmptyVehicleReturn", "no va junto con EmptyPackagingReturn")
 	if carrier {
 		c.carrierWaybill(w)
 	} else {
@@ -222,9 +301,18 @@ func (c *checker) carrierWaybill(w *Waybill) {
 	if w.FreightPayer != nil {
 		c.party(*w.FreightPayer, "FreightPayer")
 	}
-	c.check(!w.EmptyVehicleReturn || !w.EmptyPackagingReturn, "EmptyVehicleReturn", "no va junto con EmptyPackagingReturn")
-	c.check(w.Reason == "" && w.ReasonText == "" && w.Transport == "" && w.Carrier == nil && w.Packages == 0 && !w.LightVehicle,
-		"Type", "el motivo, la modalidad, el transportista, los bultos y LightVehicle son de la guía del remitente")
+	if w.Subcontractor != nil {
+		c.party(*w.Subcontractor, "Subcontractor")
+		c.check(w.Subcontractor.Identity == RUC, "Subcontractor.Identity", "se identifica con RUC")
+	}
+	if w.PaidBySubcontractor {
+		c.check(w.Subcontractor != nil && w.FreightPayer == nil, "PaidBySubcontractor", "necesita Subcontractor y no va con FreightPayer")
+	}
+	c.check(w.Reason == "" && w.ReasonText == "" && w.Transport == "" && w.Carrier == nil && w.HandoverDate.IsZero() && w.Packages == 0 && !w.FullDeclaration && !w.LightVehicle,
+		"Type", "el motivo, la modalidad, el transportista, los bultos, la DAM y LightVehicle son de la guía del remitente")
+	for n, item := range w.Items {
+		c.check(item.Customs == nil, fmt.Sprintf("Items[%d].Customs", n), "es de la guía del remitente")
+	}
 }
 
 func (c *checker) senderWaybill(w *Waybill) {
@@ -237,10 +325,17 @@ func (c *checker) senderWaybill(w *Waybill) {
 			c.check(ValidRUC(w.Carrier.RUC), "Carrier.RUC", "no es un RUC válido")
 			c.name(w.Carrier.Name, "Carrier.Name")
 			c.check(w.Carrier.MTC == "" || mtcPattern.MatchString(w.Carrier.MTC), "Carrier.MTC", "son hasta 20 letras o números")
+			c.authorization(w.Carrier.Authorization, "Carrier.Authorization")
 		}
-		c.check(len(w.Vehicles) == 0 && len(w.Drivers) == 0, "Vehicles", "en el transporte público los informa el transportista en su guía")
+		if !w.HandoverDate.IsZero() && c.check(w.HandoverDate.Valid(), "HandoverDate", "no es una fecha") {
+			c.check(!DateOf(w.IssuedAt).After(w.HandoverDate), "HandoverDate", "es anterior a la emisión")
+		}
+		if w.CarrierCrew() {
+			c.crew(w)
+		}
 	case PrivateTransport:
 		c.check(w.Carrier == nil, "Carrier", "solo va en el transporte público")
+		c.check(w.HandoverDate.IsZero(), "HandoverDate", "solo va en el transporte público")
 		if w.LightVehicle {
 			c.check(len(w.Vehicles) <= 1 && len(w.Drivers) == 0, "LightVehicle", "no lleva conductores ni más de un vehículo")
 			for n, vehicle := range w.Vehicles {
@@ -256,14 +351,48 @@ func (c *checker) senderWaybill(w *Waybill) {
 		c.check(w.Origin.Establishment != "" && w.Destination.Establishment != "", "Origin.Establishment",
 			"entre establecimientos de la misma empresa, la partida y la llegada llevan su código")
 	}
-	c.check(w.Sender == nil && w.MTC == "" && w.FreightPayer == nil && !w.EmptyVehicleReturn && !w.EmptyPackagingReturn,
-		"Type", "el remitente, el MTC, quien paga el flete y los retornos son de la guía del transportista")
+	c.customs(w)
+	c.check(w.Sender == nil && w.MTC == "" && w.FreightPayer == nil && w.Subcontractor == nil && !w.PaidBySubcontractor,
+		"Type", "el remitente, el MTC, quien paga el flete y el subcontratador son de la guía del transportista")
+}
+
+// CarrierCrew dice si una guía de transporte público informa el vehículo y los
+// conductores del transportista.
+func (w *Waybill) CarrierCrew() bool {
+	return w.Transport == PublicTransport && (len(w.Vehicles) > 0 || len(w.Drivers) > 0)
+}
+
+func (c *checker) customs(w *Waybill) {
+	foreign := w.Reason == Import || w.Reason == Exportation
+	declared := slices.ContainsFunc(w.Related, func(r Related) bool { return r.Type == CustomsDeclaration || r.Type == SimplifiedDeclaration })
+	c.check(foreign == declared, "Related", "la importación y la exportación citan la DAM o DS, y solo ellas")
+	c.check(foreign || !w.FullDeclaration, "FullDeclaration", "solo va en una importación o exportación")
+	for n, item := range w.Items {
+		field := fmt.Sprintf("Items[%d].Customs", n)
+		if item.Customs == nil {
+			c.check(!foreign || w.FullDeclaration, field, "es obligatorio en una importación o exportación")
+			continue
+		}
+		c.check(foreign, field, "solo va en una importación o exportación")
+		c.check(customsPattern.MatchString(item.Customs.Declaration), field+".Declaration", "se escribe como 118-2026-10-123456")
+		c.check(item.Customs.Series > 0 && item.Customs.Series <= 9999, field+".Series", "va de 1 a 9999")
+	}
+}
+
+func (c *checker) authorization(a *Authorization, field string) {
+	if a != nil {
+		c.check(twoDigits.MatchString(a.Entity), field+".Entity", "son 2 dígitos")
+		c.check(authorizationPattern.MatchString(a.Number), field+".Number", "son hasta 50 letras o números")
+	}
 }
 
 func (c *checker) crew(w *Waybill) {
 	c.check(len(w.Vehicles) > 0 && len(w.Vehicles) <= 1+maxSecondary, "Vehicles", "va de 1 a %d vehículos", 1+maxSecondary)
 	for n, vehicle := range w.Vehicles {
-		c.check(platePattern.MatchString(vehicle.Plate), fmt.Sprintf("Vehicles[%d].Plate", n), "son de 6 a 8 letras o números, sin guion")
+		field := fmt.Sprintf("Vehicles[%d]", n)
+		c.check(platePattern.MatchString(vehicle.Plate), field+".Plate", "son de 6 a 8 letras o números, sin guion")
+		c.check(vehicle.Card == "" || cardPattern.MatchString(vehicle.Card), field+".Card", "son de 10 a 15 letras mayúsculas o números")
+		c.authorization(vehicle.Authorization, field+".Authorization")
 	}
 	c.check(len(w.Drivers) > 0 && len(w.Drivers) <= 1+maxSecondary, "Drivers", "va de 1 a %d conductores", 1+maxSecondary)
 	for n, driver := range w.Drivers {

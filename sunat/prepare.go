@@ -73,6 +73,15 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 			names = ublNamespaces(shape.root)
 		}
 		issued, customer = d.IssueDate, d.Customer
+	case *cpe.Withholding:
+		if d == nil {
+			return Signed{}, errors.New("el documento es nil")
+		}
+		if totals, err = d.Calculate(); err == nil {
+			var name string
+			root, name = withholdingXML(d, totals, company.Issuer)
+			names = voidNamespaces(name)
+		}
 	case *cpe.Waybill:
 		if d == nil {
 			return Signed{}, errors.New("el documento es nil")
@@ -103,7 +112,7 @@ func Prepare(document cpe.Document, company Company) (Signed, error) {
 	if signed.ZIP, err = compress(signed.Name()+".xml", signed.XML); err != nil {
 		return Signed{}, err
 	}
-	if signed.ID.IsVoid() || signed.ID.Type.IsWaybill() {
+	if signed.ID.IsVoid() || signed.ID.Type.IsWaybill() || signed.ID.Type.IsWithholding() {
 		return signed, nil
 	}
 	signed.QR = strings.Join([]string{

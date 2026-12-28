@@ -78,18 +78,33 @@ func summaryLine(number int, item cpe.VoidItem) *xmlw.Node {
 	for _, payment := range []struct {
 		code  string
 		value decimal.Decimal
-	}{{"01", t.Taxed}, {"02", t.Exempt}, {"03", t.Unaffected}} {
+	}{{"01", t.Taxed.Add(t.IVAPBase)}, {"02", t.Exempt}, {"03", t.Unaffected}, {"04", t.Exported}} {
 		if payment.value.IsPositive() {
 			line.Append(sac("BillingPayment", amount("PaidAmount", payment.value, currency), cbc("InstructionID", payment.code)))
 		}
 	}
-	tax := cac("TaxCategory")
-	if t.IGVRate.IsPositive() {
-		tax.Append(cbc("Percent", t.IGVRate.String()))
+	if t.Charge.IsPositive() {
+		line.Append(cac("AllowanceCharge", cbc("ChargeIndicator", "true"), amount("Amount", t.Charge, currency)))
 	}
-	tax.Append(igvScheme.node())
-	line.Append(cac("TaxTotal", amount("TaxAmount", t.IGV, currency),
-		cac("TaxSubtotal", amount("TaxAmount", t.IGV, currency), tax)))
+	total := func(value, rate decimal.Decimal, s scheme) {
+		tax := cac("TaxCategory")
+		if rate.IsPositive() {
+			tax.Append(cbc("Percent", rate.String()))
+		}
+		tax.Append(s.node())
+		line.Append(cac("TaxTotal", amount("TaxAmount", value, currency), cac("TaxSubtotal", amount("TaxAmount", value, currency), tax)))
+	}
+	if t.IVAP.IsPositive() {
+		total(t.IVAP, cpe.IVAPRate, ivapScheme)
+	} else {
+		total(t.IGV, t.IGVRate, igvScheme)
+	}
+	if t.ISC.IsPositive() {
+		total(t.ISC, decimal.Zero, iscScheme)
+	}
+	if t.ICBPER.IsPositive() {
+		total(t.ICBPER, decimal.Zero, bagScheme)
+	}
 	return line
 }
 
@@ -119,6 +134,8 @@ func VoidOf(signedXML []byte, id cpe.ID, issued cpe.Date, number int, reason str
 		} `xml:"TaxTotal>TaxSubtotal"`
 		Total      decimal.Decimal `xml:"LegalMonetaryTotal>PayableAmount"`
 		DebitTotal decimal.Decimal `xml:"RequestedMonetaryTotal>PayableAmount"`
+		Charge     decimal.Decimal `xml:"LegalMonetaryTotal>ChargeTotalAmount"`
+		DebitExtra decimal.Decimal `xml:"RequestedMonetaryTotal>ChargeTotalAmount"`
 		Lines      []taxedLine     `xml:"InvoiceLine"`
 		Credits    []taxedLine     `xml:"CreditNoteLine"`
 		Debits     []taxedLine     `xml:"DebitNoteLine"`
@@ -138,7 +155,7 @@ func VoidOf(signedXML []byte, id cpe.ID, issued cpe.Date, number int, reason str
 		Customer: cpe.Customer{Identity: cpe.Identity(d.Customer.Number.Identity), Number: d.Customer.Number.Value, Name: d.Customer.Name},
 	}
 	amounts := &item.Amounts
-	amounts.Total = d.Total.Add(d.DebitTotal)
+	amounts.Total, amounts.Charge = d.Total.Add(d.DebitTotal), d.Charge.Add(d.DebitExtra)
 	for _, tax := range d.Tax {
 		switch tax.Scheme {
 		case igvScheme.id:
@@ -147,11 +164,23 @@ func VoidOf(signedXML []byte, id cpe.ID, issued cpe.Date, number int, reason str
 			amounts.Exempt = tax.Base
 		case unaffectedScheme.id:
 			amounts.Unaffected = tax.Base
+		case exportScheme.id:
+			amounts.Exported = tax.Base
+		case ivapScheme.id:
+			amounts.IVAPBase, amounts.IVAP = tax.Base, tax.Amount
+		case iscScheme.id:
+			amounts.ISC = tax.Amount
+		case bagScheme.id:
+			amounts.ICBPER = tax.Amount
 		}
 	}
+	// SUNAT pide la tasa del IGV aunque el comprobante no tenga nada gravado.
+	amounts.IGVRate = decimal.NewFromInt(18)
 	for _, line := range append(append(d.Lines, d.Credits...), d.Debits...) {
-		if line.Scheme == igvScheme.id {
-			amounts.IGVRate = line.Percent
+		for _, tax := range line.Taxes {
+			if tax.Scheme == igvScheme.id {
+				amounts.IGVRate = tax.Percent
+			}
 		}
 	}
 	if d.Affected.ID != "" {
@@ -162,10 +191,16 @@ func VoidOf(signedXML []byte, id cpe.ID, issued cpe.Date, number int, reason str
 		}
 		item.Affected = cpe.ID{Type: cpe.Type(d.Affected.Type), Series: series, Number: affected}
 	}
-	return &cpe.Void{Type: cpe.VoidTypeOf(id), IssueDate: issued, Number: number, ReferenceDate: date, Items: []cpe.VoidItem{item}}, nil
+	kind := cpe.VoidTypeOf(id)
+	if item.Affected.Type == cpe.Boleta {
+		kind = cpe.DailySummary
+	}
+	return &cpe.Void{Type: kind, IssueDate: issued, Number: number, ReferenceDate: date, Items: []cpe.VoidItem{item}}, nil
 }
 
 type taxedLine struct {
-	Percent decimal.Decimal `xml:"TaxTotal>TaxSubtotal>TaxCategory>Percent"`
-	Scheme  string          `xml:"TaxTotal>TaxSubtotal>TaxCategory>TaxScheme>ID"`
+	Taxes []struct {
+		Percent decimal.Decimal `xml:"TaxCategory>Percent"`
+		Scheme  string          `xml:"TaxCategory>TaxScheme>ID"`
+	} `xml:"TaxTotal>TaxSubtotal"`
 }

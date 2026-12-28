@@ -51,6 +51,11 @@ func waybillXML(w *cpe.Waybill, issuer cpe.Issuer) *xmlw.Node {
 		if item.Code != "" {
 			product.Append(cac("SellersItemIdentification", cbc("ID", item.Code)))
 		}
+		if item.Customs != nil {
+			product.Append(
+				property("7021", "Numeración de la DAM o DS", cbc("Value", item.Customs.Declaration)),
+				property("7023", "Número de serie en la DAM o DS", cbc("Value", strconv.Itoa(item.Customs.Series))))
+		}
 		root.Append(cac("DespatchLine",
 			cbc("ID", id),
 			cbc("DeliveredQuantity", item.Quantity.String(), "unitCode", unit),
@@ -84,26 +89,62 @@ func shipment(w *cpe.Waybill, issuer cpe.Issuer) *xmlw.Node {
 		{w.LightVehicle, "_IndicadorTrasladoVehiculoM1L"},
 		{w.EmptyPackagingReturn, "_IndicadorRetornoVehiculoEnvaseVacio"},
 		{w.EmptyVehicleReturn, "_IndicadorRetornoVehiculoVacio"},
-		{w.Type == cpe.CarrierWaybill && w.FreightPayer == nil, "_IndicadorPagadorFlete_Remitente"},
+		{w.CarrierCrew(), "_IndicadorVehiculoConductoresTransp"},
+		{w.FullDeclaration, "_IndicadorTrasladoTotalDAMoDS"},
+		{w.Subcontractor != nil, "_IndicadorTrasporteSubcontratado"}, // SUNAT lo escribe así
+		{w.PaidBySubcontractor, "_IndicadorPagadorFlete_Subcontratador"},
+		{w.Type == cpe.CarrierWaybill && w.FreightPayer == nil && !w.PaidBySubcontractor, "_IndicadorPagadorFlete_Remitente"},
 		{w.FreightPayer != nil, "_IndicadorPagadorFlete_Tercero"},
 	} {
 		if flag.on {
 			node.Append(cbc("SpecialInstructions", shipmentPrefix+flag.name))
 		}
 	}
+	if w.Subcontractor != nil {
+		node.Append(cac("Consignment", cbc("ID", shipmentPrefix), cac("LogisticsOperatorParty", partyData(*w.Subcontractor)...)))
+	}
 	despatch := cac("Despatch", stop("DespatchAddress", w.Origin, issuer.RUC))
 	if w.Sender != nil {
 		despatch.Append(cac("DespatchParty", partyData(*w.Sender)...))
+	} else if w.Authorization != nil {
+		despatch.Append(cac("DespatchParty", authorizedAgent(w.Authorization)))
 	}
 	node.Append(stage(w), cac("Delivery", stop("DeliveryAddress", w.Destination, issuer.RUC), despatch))
 	if len(w.Vehicles) > 0 {
-		equipment := cac("TransportEquipment", cbc("ID", w.Vehicles[0].Plate))
+		main := w.Vehicles[0]
+		equipment := cac("TransportEquipment", cbc("ID", main.Plate), card(main))
 		for _, other := range w.Vehicles[1:] {
-			equipment.Append(cac("AttachedTransportEquipment", cbc("ID", other.Plate)))
+			equipment.Append(cac("AttachedTransportEquipment", cbc("ID", other.Plate), card(other), vehicleAuthorization(other)))
 		}
+		equipment.Append(vehicleAuthorization(main))
 		node.Append(cac("TransportHandlingUnit", equipment))
 	}
 	return node
+}
+
+func card(v cpe.Vehicle) *xmlw.Node {
+	if v.Card == "" {
+		return nil
+	}
+	return cac("ApplicableTransportMeans", cbc("RegistrationNationalityID", v.Card))
+}
+
+func vehicleAuthorization(v cpe.Vehicle) *xmlw.Node {
+	if v.Authorization == nil {
+		return nil
+	}
+	return cac("ShipmentDocumentReference", authorizationNumber("ID", v.Authorization))
+}
+
+func authorizedAgent(a *cpe.Authorization) *xmlw.Node {
+	if a == nil {
+		return nil
+	}
+	return cac("AgentParty", cac("PartyLegalEntity", authorizationNumber("CompanyID", a)))
+}
+
+func authorizationNumber(name string, a *cpe.Authorization) *xmlw.Node {
+	return cbc(name, a.Number, "schemeID", a.Entity, "schemeName", "Entidad Autorizadora", "schemeAgencyName", "PE:SUNAT")
 }
 
 func stage(w *cpe.Waybill) *xmlw.Node {
@@ -118,9 +159,17 @@ func stage(w *cpe.Waybill) *xmlw.Node {
 		if w.Carrier.MTC != "" {
 			entity.Append(cbc("CompanyID", w.Carrier.MTC))
 		}
-		node.Append(cac("CarrierParty", identification(cpe.RUC, w.Carrier.RUC), entity))
-	case w.MTC != "":
-		node.Append(cac("CarrierParty", cac("PartyLegalEntity", cbc("CompanyID", w.MTC))))
+		node.Append(cac("CarrierParty", identification(cpe.RUC, w.Carrier.RUC), entity, authorizedAgent(w.Carrier.Authorization)))
+	case w.Type == cpe.CarrierWaybill && (w.MTC != "" || w.Authorization != nil):
+		node.Append(cac("CarrierParty"))
+		self := node.Children[len(node.Children)-1]
+		if w.MTC != "" {
+			self.Append(cac("PartyLegalEntity", cbc("CompanyID", w.MTC)))
+		}
+		self.Append(authorizedAgent(w.Authorization))
+	}
+	if !w.HandoverDate.IsZero() {
+		node.Append(cac("LoadingTransportEvent", cbc("OccurrenceDate", w.HandoverDate.String())))
 	}
 	for n, driver := range w.Drivers {
 		title := "Principal"

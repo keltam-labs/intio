@@ -319,8 +319,8 @@ func (s *Simulator) control(w http.ResponseWriter, r *http.Request) {
 }
 
 var (
-	namePattern = regexp.MustCompile(`^(\d{11})-(01|03|07|08)-([A-Z0-9]{4}-\d{1,8})$`)
-	voidPattern = regexp.MustCompile(`^(\d{11})-(RA|RC)-(\d{8}-\d{1,5})$`)
+	namePattern = regexp.MustCompile(`^(\d{11})-(01|03|07|08|20|40)-([A-Z0-9]{4}-\d{1,8})$`)
+	voidPattern = regexp.MustCompile(`^(\d{11})-(RA|RC|RR)-(\d{8}-\d{1,5})$`)
 )
 
 // open comprueba el nombre, el ZIP y que el XML sea del comprobante anunciado.
@@ -357,17 +357,19 @@ func open(name, username, encoded string, pattern *regexp.Regexp) (id string, co
 		RUC     string `xml:"AccountingSupplierParty>Party>PartyIdentification>ID"`
 		VoidRUC string `xml:"AccountingSupplierParty>CustomerAssignedAccountID"`
 		Sender  string `xml:"DespatchSupplierParty>Party>PartyIdentification>ID"`
+		Agent   string `xml:"AgentParty>PartyIdentification>ID"`
 	}
 	if err := xml.Unmarshal(content, &document); err != nil {
 		return "", nil, errors.New("el XML no se puede leer")
 	}
 	root := map[string]string{"01": "Invoice", "03": "Invoice", "07": "CreditNote", "08": "DebitNote", "RA": "VoidedDocuments", "RC": "SummaryDocuments",
+		"20": "Retention", "40": "Perception", "RR": "VoidedDocuments",
 		"09": "DespatchAdvice", "31": "DespatchAdvice"}[parts[2]]
 	id = parts[3]
 	if voidPattern.MatchString(name) {
 		id = parts[2] + "-" + id
 	}
-	if document.XMLName.Local != root || document.ID != id || document.RUC+document.VoidRUC+document.Sender != parts[1] {
+	if document.XMLName.Local != root || document.ID != id || document.RUC+document.VoidRUC+document.Sender+document.Agent != parts[1] {
 		return "", nil, errors.New("el XML no corresponde al nombre del archivo")
 	}
 	return id, content, nil

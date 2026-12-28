@@ -178,7 +178,8 @@ func (e *Engine) newRecord(companyID, key string, signed sunat.Signed, deadline 
 }
 
 // Void pide la baja de un comprobante aceptado: una comunicación de baja para
-// facturas y sus notas, o un resumen diario para boletas y las suyas. Devuelve
+// facturas y sus notas, un resumen diario para boletas y las suyas, o una
+// reversión para retenciones y percepciones. Devuelve
 // la baja, que tiene su propio estado; el comprobante queda Voided cuando SUNAT
 // la acepta. No llama a SUNAT, y repetirla con la misma clave devuelve la misma
 // baja. Una guía no se da de baja por aquí: SUNAT solo lo permite en su portal.
@@ -442,7 +443,8 @@ func (e *Engine) work(ctx context.Context) (int, error) {
 }
 
 var (
-	billTypes    = []cpe.Type{cpe.Factura, cpe.Boleta, cpe.CreditNote, cpe.DebitNote, cpe.VoidedDocuments, cpe.DailySummary}
+	billTypes = []cpe.Type{cpe.Factura, cpe.Boleta, cpe.CreditNote, cpe.DebitNote, cpe.VoidedDocuments, cpe.DailySummary,
+		cpe.RetentionVoucher, cpe.PerceptionVoucher, cpe.Reversal}
 	waybillTypes = []cpe.Type{cpe.SenderWaybill, cpe.CarrierWaybill}
 )
 
